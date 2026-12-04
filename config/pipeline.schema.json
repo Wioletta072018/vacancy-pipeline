@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/vacancy-pipeline/pipeline.schema.json",
+  "title": "Конфигурация пайплайна вакансий",
+  "description": "Поисковые задания, модели скоринга и настройки. Загружается в админку (import_config), выгружается из неё (export_config).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": {"const": 1},
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scheduler_enabled": {"type": "boolean"},
+        "daily_request_budget": {"type": "integer", "minimum": 1, "maximum": 100000},
+        "max_requests_per_run": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "initial_lookback_days": {"type": "integer", "minimum": 1, "maximum": 30},
+        "overlap_minutes": {"type": "integer", "minimum": 0, "maximum": 1440}
+      }
+    },
+    "scoring_models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 100},
+          "description": {"type": "string"},
+          "default": {"type": "boolean"},
+          "salary_weight": {"type": "number", "minimum": 0, "maximum": 100},
+          "freshness_weight": {"type": "number", "minimum": 0, "maximum": 100},
+          "freshness_half_life_days": {"type": "number", "minimum": 0.5, "maximum": 365},
+          "predicted_salary_penalty": {"type": "number", "minimum": 0, "maximum": 100},
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["field", "value", "points"],
+              "properties": {
+                "field": {
+                  "enum": ["title", "description", "employer", "location", "category",
+                           "contract_type", "contract_time", "seniority", "role_family"]
+                },
+                "match": {"enum": ["contains", "equals", "regex"]},
+                "value": {"type": "string", "minLength": 1, "maxLength": 200},
+                "points": {"type": "number", "minimum": -100, "maximum": 100},
+                "enabled": {"type": "boolean"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "search_profiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "country", "what"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 120},
+          "enabled": {"type": "boolean"},
+          "country": {
+            "enum": ["gb", "de", "nl", "pl", "fr", "us", "at", "ch", "es", "it", "be", "ca",
+                     "au", "nz", "sg", "in", "br", "mx", "za"]
+          },
+          "what": {"type": "string", "minLength": 1, "maxLength": 200},
+          "what_exclude": {"type": "string", "maxLength": 200},
+          "where": {"type": "string", "maxLength": 100},
+          "category": {"type": "string", "maxLength": 64},
+          "interval_hours": {"type": "integer", "minimum": 1, "maximum": 168},
+          "max_pages": {"type": "integer", "minimum": 1, "maximum": 100},
+          "salary_target": {"type": ["number", "null"], "exclusiveMinimum": 0},
+          "scoring_model": {"type": ["string", "null"]}
+        }
+      }
+    }
+  }
+}
