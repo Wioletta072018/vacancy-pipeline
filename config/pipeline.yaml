@@ -1,0 +1,84 @@
+# yaml-language-server: $schema=./pipeline.schema.json
+version: 1
+
+settings:
+  scheduler_enabled: true
+  daily_request_budget: 240     # бесплатный ключ Adzuna ≈ 250 запросов в сутки
+  max_requests_per_run: 80
+  initial_lookback_days: 7      # первая загрузка нового задания — за неделю
+  overlap_minutes: 60
+
+scoring_models:
+  - name: Data Engineer
+    default: true
+    description: >
+      Инженерия данных: стек (dbt, Airflow, Spark, облака), уровень Senior+,
+      штраф за junior и подработку.
+    salary_weight: 30
+    freshness_weight: 20
+    freshness_half_life_days: 7
+    predicted_salary_penalty: 5
+    rules:
+      - {field: role_family, match: equals, value: Data Engineer, points: 25}
+      - {field: role_family, match: equals, value: Analytics Engineer, points: 15}
+      - {field: seniority, match: equals, value: Senior, points: 10}
+      - {field: seniority, match: equals, value: Lead+, points: 8}
+      - {field: seniority, match: equals, value: Junior, points: -20}
+      - {field: description, match: contains, value: dbt, points: 8}
+      - {field: description, match: contains, value: airflow, points: 8}
+      - {field: description, match: regex, value: '\m(spark|kafka|flink)\M', points: 5}
+      - {field: description, match: regex, value: '\m(aws|gcp|azure)\M', points: 4}
+      - {field: description, match: contains, value: remote, points: 6}
+      - {field: contract_time, match: equals, value: part_time, points: -10}
+
+  - name: Аналитик данных
+    description: Аналитика и BI — SQL, визуализация, продуктовые метрики.
+    salary_weight: 25
+    freshness_weight: 25
+    freshness_half_life_days: 5
+    predicted_salary_penalty: 5
+    rules:
+      - {field: role_family, match: regex, value: '^(Data Analyst|BI Developer / Analyst)$', points: 25}
+      - {field: description, match: regex, value: '\m(sql|python)\M', points: 6}
+      - {field: description, match: regex, value: '\m(tableau|power bi|looker)\M', points: 5}
+      - {field: seniority, match: equals, value: Junior, points: -5}
+      - {field: title, match: contains, value: data entry, points: -40}
+
+search_profiles:
+  - name: Data Engineer — Великобритания
+    country: gb
+    what: data engineer
+    category: it-jobs
+    interval_hours: 1           # каждый час
+    max_pages: 10
+    salary_target: 80000        # в год, GBP
+    scoring_model: Data Engineer
+
+  - name: Data Engineer — Германия, Берлин
+    country: de
+    what: data engineer
+    where: Berlin
+    category: it-jobs
+    interval_hours: 6
+    max_pages: 5
+    salary_target: 75000        # EUR
+    scoring_model: Data Engineer
+
+  - name: Аналитики — Нидерланды
+    country: nl
+    what: data analyst
+    category: it-jobs
+    interval_hours: 24
+    max_pages: 3
+    salary_target: 60000        # EUR
+    scoring_model: Аналитик данных
+
+  - name: Data — США (выключено)
+    enabled: false              # включите в админке, когда хватит лимита API
+    country: us
+    what: data
+    what_exclude: entry
+    category: it-jobs
+    interval_hours: 12
+    max_pages: 5
+    salary_target: 150000       # USD
