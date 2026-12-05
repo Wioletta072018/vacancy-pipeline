@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+import responses
+
+from vacancy_ingest.config import Settings
+
+BASE_URL = "https://api.test/v1/api"
+NOW = datetime(2026, 11, 13, 3, tzinfo=timezone.utc)
+SECRET_KEY = "s3cr3t-app-key"
+
+
+@pytest.fixture
+def settings() -> Settings:
+    """Быстрые настройки для тестов: без пауз, маленькие страницы."""
+    return replace(
+        Settings(),
+        base_url=BASE_URL,
+        app_id="test-app-id",
+        app_key=SECRET_KEY,
+        countries=("gb",),
+        what=None,
+        category=None,
+        results_per_page=10,
+        max_pages_per_country=50,
+        max_requests_per_run=500,
+        http_max_attempts=4,
+        http_backoff_initial_seconds=0,
+        http_backoff_max_seconds=0,
+        request_min_interval_seconds=0,
+    )
+
+
+def iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def make_job(i: int, created: datetime, **overrides) -> dict:
+    job = {
+        "__CLASS__": "Adzuna::API::Response::Job",
+        "id": str(4_000_000_000 + i),
+        "title": f"Data Engineer {i}",
+        "description": "Build pipelines…",
+        "created": iso(created),
+        "company": {"__CLASS__": "Adzuna::API::Response::Company", "display_name": "Acme Ltd"},
+        "location": {
+            "__CLASS__": "Adzuna::API::Response::Location",
+            "area": ["UK", "London", "Camden"],
+            "display_name": "Camden, London",
+        },
+        "category": {
+            "__CLASS__": "Adzuna::API::Response::Category",
+            "tag": "it-jobs",
+            "label": "IT Jobs",
+        },
+        "salary_min": 50_000 + i,
+        "salary_max": 60_000 + i,
+        "salary_is_predicted": "0",
+        "contract_time": "full_time",
+        "redirect_url": f"https://www.adzuna.co.uk/jobs/land/ad/{4_000_000_000 + i}",
+    }
+    job.update(overrides)
+    return job
+
+
+@dataclass
+class FakeAdzuna:
+    """Эмулятор Adzuna для тестов: ключи, max_days_old, сортировка по дате,
+    пагинация с 1, очередь ошибок для проверки ретраев."""
+
+    jobs: dict[str, list[dict]] = field(default_factory=dict)
+    failures: list[tuple[int, dict | None, dict]] = field(default_factory=list)
+    calls: list[dict] = field(default_factory=list)
+    fail_after_calls: int | None = None  # начиная с N-го вызова — всегда 503
+
+    def callback(self, request):
+        url = urlparse(request.url)
+        params = {k: v[0] for k, v in parse_qs(url.query).items()}
+        country, page = re.search(r"/jobs/(\w+)/search/(\d+)$", url.path).groups()
+        self.calls.append({"country": country, "page": int(page), **params})
+
+        if not params.get("app_id") or not params.get("app_key"):
+            return (
+                401,
+                {},
+                json.dumps({"exception": "AUTH_FAIL", "display": "Authorisation failed"}),
+            )
+        if self.fail_after_calls is not None and len(self.calls) > self.fail_after_calls:
+            return 503, {}, "{}"
+        if self.failures:
+            status, headers, body = self.failures.pop(0)
+            return status, headers or {}, json.dumps(body)
+
+        cutoff = NOW - timedelta(days=int(params.get("max_days_old", 3650)))
+        matched = sorted(
+            (j for j in self.jobs.get(country, []) if j["created"] >= iso(cutoff)),
+            key=lambda j: (j["created"], j["id"]),
+            reverse=True,
+        )
+        per_page = int(params["results_per_page"])
+        chunk = matched[(int(page) - 1) * per_page : int(page) * per_page]
+        body = {
+            "__CLASS__": "Adzuna::API::Response::JobSearchResults",
+            "count": len(matched),
+            "results": chunk,
+        }
+        return 200, {}, json.dumps(body)
+
+
+@pytest.fixture
+def fake_api():
+    api = FakeAdzuna()
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add_callback(
+            responses.GET,
+            re.compile(re.escape(BASE_URL) + r"/jobs/.*"),
+            callback=api.callback,
+        )
+        yield api
+
+
+@pytest.fixture
+def dsn() -> str:
+    value = os.environ.get("TEST_DWH_DSN")
+    if not value:
+        pytest.skip("TEST_DWH_DSN не задан — интеграционные тесты пропущены")
+    return value
+
+
+# Упрощённая копия таблиц control из миграций админки; с настоящими миграциями
+# загрузчик проверяется в CI-джобах dbt и e2e.
+CONTROL_DDL = """
+create schema if not exists control;
+create table if not exists control.pipeline_settings (
+    id bigint primary key, scheduler_enabled boolean not null,
+    daily_request_budget integer not null, max_requests_per_run integer not null,
+    initial_lookback_days smallint not null, overlap_minutes smallint not null,
+    updated_at timestamptz not null default now()
+);
+create table if not exists control.search_profiles (
+    id bigint generated by default as identity primary key, name varchar(120) not null unique,
+    enabled boolean not null, country varchar(2) not null, what varchar(200) not null,
+    what_exclude varchar(200) not null default '', location varchar(100) not null default '',
+    category varchar(64) not null default '', interval_hours smallint not null,
+    max_pages smallint not null, scoring_model_id bigint, salary_target numeric(12, 2),
+    created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+create table if not exists control.run_requests (
+    id bigint generated by default as identity primary key, kind varchar(16) not null,
+    scope varchar(16) not null, profile_id bigint, profile_name varchar(120) not null default '',
+    lookback_hours integer, status varchar(16) not null default 'queued',
+    requested_by_id integer, requested_at timestamptz not null default now(),
+    triggered_at timestamptz, started_at timestamptz, finished_at timestamptz,
+    airflow_dag_run_id varchar(250) not null default '',
+    trigger_attempts smallint not null default 0, message text not null default ''
+);
+grant usage on schema control to loader;
+grant select on control.search_profiles, control.pipeline_settings to loader;
+grant select, update on control.run_requests to loader;
+"""
+
+
+@pytest.fixture
+def admin_dsn() -> str:
+    value = os.environ.get("TEST_DWH_ADMIN_DSN")
+    if not value:
+        pytest.skip("TEST_DWH_ADMIN_DSN не задан — тесты с таблицами control пропущены")
+    return value
