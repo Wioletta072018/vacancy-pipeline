@@ -1,0 +1,30 @@
+selectors:
+  # cautious: тест берётся, только если ВСЕ его родители в выборке. Иначе в ранний слой
+  # попали бы сверки с витринами (источник лежит в models/staging) и падали бы на старых данных.
+  - name: staging_layer
+    description: Сиды и staging-модели вместе с их тестами (в т.ч. unit-тестами)
+    definition:
+      union:
+        - method: resource_type
+          value: seed
+          indirect_selection: cautious
+        - method: path
+          value: models/staging
+          indirect_selection: cautious
+
+  - name: sanitized_layer
+    description: Санитайз-зона — валидация, карантин, нормализация, дедупликация
+    definition:
+      method: path
+      value: models/sanitized
+      indirect_selection: cautious
+
+  # eager (по умолчанию): берутся и тесты, у которых часть родителей из предыдущих слоёв
+  - name: marts_layer
+    description: Intermediate и витрины с тестами, включая сверки с raw и санитайз-зоной
+    definition:
+      union:
+        - method: path
+          value: models/intermediate
+        - method: path
+          value: models/marts
