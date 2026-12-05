@@ -1,0 +1,27 @@
+select
+    load_id,
+    source,
+    search_profile_id,
+    run_request_id,
+    dag_run_id,
+    window_start,
+    window_end,
+    countries,
+    status,
+    started_at,
+    finished_at,
+    extract(epoch from finished_at - started_at)::integer as duration_seconds,
+    requests,
+    pages,
+    api_count,
+    fetched,
+    in_window,
+    unique_fetched,
+    inserted,
+    skipped,
+    invalid,
+    truncated,
+    stop_reasons,
+    error
+
+from {{ source('adzuna', 'load_runs') }}
