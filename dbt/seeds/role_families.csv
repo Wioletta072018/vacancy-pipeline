@@ -1,0 +1,13 @@
+priority,pattern,role_family
+10,analytics engineer,Analytics Engineer
+20,(machine learning|\mml\M|mlops|\mai\M).*(engineer|developer),ML / AI Engineer
+30,data scien,Data Scientist
+40,data architect,Data Architect
+50,data (engineer|platform)|\metl\M|big data|data pipeline,Data Engineer
+60,(\mbi\M|business intelligence|power bi|tableau|looker|qlik),BI Developer / Analyst
+70,data analy|\manalyst\M,Data Analyst
+80,database|\mdba\M,Database / DBA
+90,head of data|data (lead|manager|director),Data Management
+100,data entry,Data Entry / Admin
+110,data cent(re|er),Data Centre / Infrastructure
+120,\mdata\M,Other Data
