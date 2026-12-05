@@ -1,0 +1,53 @@
+sources:
+  - name: control
+    description: >
+      Конфигурация из админки (Django, схема control): поисковые задания, модели скоринга,
+      скрытые вакансии. Таблицы создают миграции admin/control/migrations; это контракт —
+      переименование колонок ловят тесты ниже.
+    schema: control
+    tables:
+      - name: search_profiles
+        columns:
+          - name: id
+            data_tests: [unique, not_null]
+          - name: country
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: ref('adzuna_countries')
+                    field: country_code
+          - name: interval_hours
+            data_tests: [not_null]
+      - name: scoring_models
+        columns:
+          - name: id
+            data_tests: [unique, not_null]
+          - name: name
+            data_tests: [unique, not_null]
+      - name: scoring_rules
+        columns:
+          - name: id
+            data_tests: [unique, not_null]
+          - name: scoring_model_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('control', 'scoring_models')
+                    field: id
+          - name: field
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: [title, description, employer, location, category, contract_type,
+                             contract_time, seniority, role_family]
+          - name: match_type
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: [contains, equals, regex]
+      - name: hidden_vacancies
+        columns:
+          - name: vacancy_id
+            data_tests: [unique, not_null]
