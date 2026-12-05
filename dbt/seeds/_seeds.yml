@@ -1,0 +1,37 @@
+seeds:
+  - name: adzuna_countries
+    description: >
+      Страны Adzuna: название, валюта (зарплаты в API — годовые, в местной валюте)
+      и правдоподобный диапазон годовой зарплаты для отсева выбросов.
+    config:
+      column_types:
+        country_code: text
+        country_name: text
+        currency_code: char(3)
+        salary_valid_min: numeric
+        salary_valid_max: numeric
+    data_tests:
+      - expression_is_true:
+          arguments:
+            expression: "salary_valid_min < salary_valid_max"
+    columns:
+      - name: country_code
+        data_tests: [unique, not_null]
+      - name: currency_code
+        data_tests: [not_null]
+
+  - name: role_families
+    description: >
+      Нормализация названий должностей в семейства ролей: регулярные выражения
+      Postgres (регистронезависимо, ~*), берётся совпадение с минимальным priority.
+      Без совпадений — «Other».
+    config:
+      column_types:
+        priority: integer
+        pattern: text
+        role_family: text
+    columns:
+      - name: priority
+        data_tests: [unique, not_null]
+      - name: pattern
+        data_tests: [not_null]
