@@ -1,0 +1,71 @@
+sources:
+  - name: adzuna
+    description: Raw-слой Adzuna API (пишет Airflow-задача scrape_profile)
+    schema: raw
+    config:
+      loaded_at_field: loaded_at
+      freshness:
+        warn_after: {count: 26, period: hour}
+        error_after: {count: 72, period: hour}
+    tables:
+      - name: job_versions
+        identifier: adzuna_job_versions
+        description: >
+          Сырые JSON вакансий. Версия = уникальный sha256 канонического JSON;
+          повторная загрузка того же содержимого строк не добавляет.
+        columns:
+          - name: country_code
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: ref('adzuna_countries')
+                    field: country_code
+          - name: job_id
+            data_tests: [not_null]
+          - name: payload_hash
+            data_tests: [not_null]
+          - name: payload
+            data_tests: [not_null]
+          - name: load_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('adzuna', 'load_runs')
+                    field: load_id
+        data_tests:
+          - unique_combination_of_columns:
+              arguments:
+                combination_of_columns: [country_code, job_id, payload_hash]
+
+      - name: load_runs
+        description: Журнал загрузок (одна строка на попытку, включая ретраи)
+        config:
+          freshness: null  # журнал пишется всегда, свежесть смотрим по данным
+        columns:
+          - name: load_id
+            data_tests: [unique, not_null]
+          - name: status
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: [running, success, failed]
+
+      - name: search_hits
+        description: Связь «поисковое задание → вакансия» (одна строка на пару, повтор — upsert)
+        config:
+          freshness: null
+        columns:
+          - name: search_profile_id
+            data_tests: [not_null]
+          - name: first_load_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('adzuna', 'load_runs')
+                    field: load_id
+        data_tests:
+          - unique_combination_of_columns:
+              arguments:
+                combination_of_columns: [search_profile_id, country_code, job_id]
