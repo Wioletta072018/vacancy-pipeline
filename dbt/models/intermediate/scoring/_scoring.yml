@@ -1,0 +1,19 @@
+models:
+  - name: int_scoring__candidates
+    description: >
+      Пары «поисковое задание × каноническая вакансия» с признаками для правил и весами
+      модели скоринга задания (выбранной в админке или модели по умолчанию).
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [search_profile_id, vacancy_id]
+    columns:
+      - name: vacancy_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_vacancies')
+                field: vacancy_id
+      - name: scoring_model_name
+        data_tests: [not_null]
