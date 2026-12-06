@@ -1,0 +1,26 @@
+vacancies:
+  target: "{{ env_var('DBT_TARGET', 'prod') }}"
+  outputs:
+    prod:
+      type: postgres
+      host: "{{ env_var('DWH_HOST', 'dwh') }}"
+      port: "{{ env_var('DWH_PORT', '5432') | as_number }}"
+      dbname: "{{ env_var('DWH_DB', 'dwh') }}"
+      user: "{{ env_var('DBT_USER', 'transformer') }}"
+      password: "{{ env_var('DBT_PASSWORD') }}"
+      schema: analytics          # для моделей без +schema; слои задают свои схемы
+      threads: 4
+      connect_timeout: 10
+      retries: 3                 # переподключение при временной недоступности БД
+      keepalives_idle: 60
+    ci:
+      type: postgres
+      host: "{{ env_var('DWH_HOST', 'localhost') }}"
+      port: "{{ env_var('DWH_PORT', '5432') | as_number }}"
+      dbname: "{{ env_var('DWH_DB', 'dwh') }}"
+      user: "{{ env_var('DBT_USER', 'transformer') }}"
+      password: "{{ env_var('DBT_PASSWORD') }}"
+      schema: ci
+      threads: 4
+      connect_timeout: 10
+      retries: 3
