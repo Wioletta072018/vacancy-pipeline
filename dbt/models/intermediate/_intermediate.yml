@@ -1,0 +1,60 @@
+models:
+  - name: int_adzuna__job_versions_ranked
+    description: >
+      Версии вакансий с валютой, семейством роли, уровнем позиции, флагами качества
+      зарплаты, номером версии и значениями предыдущей версии
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [vacancy_id, version_number]
+    columns:
+      - name: currency_code
+        description: Валюта страны — страна обязана быть в сиде adzuna_countries
+        data_tests: [not_null]
+      - name: role_family
+        data_tests: [not_null]
+      - name: seniority
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Junior', 'Middle / не указан', 'Senior', 'Lead+', 'Не указан']
+      - name: version_rank_desc
+        description: 1 — актуальная версия вакансии
+        data_tests: [not_null]
+      - name: versions_count
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "versions_count >= version_number"
+
+unit_tests:
+  - name: int_ranked_enriches_roles_currency_and_orders_versions
+    description: >
+      Версии упорядочены по времени загрузки; семейство роли — по первому совпадению
+      с минимальным priority; уровень — по маркерам в названии; выброс и оценка Adzuna
+      не считаются надёжной зарплатой; валюта — из справочника стран.
+    model: int_adzuna__job_versions_ranked
+    given:
+      - input: ref('san_adzuna__job_versions')
+        rows:
+          - {vacancy_id: gb-1, country_code: gb, payload_hash: h_old, loaded_at: "2026-11-01 00:00:00+00", job_title: Senior Data Engineer, salary_mid: 60000, has_salary: true, is_salary_predicted: true}
+          - {vacancy_id: gb-1, country_code: gb, payload_hash: h_new, loaded_at: "2026-11-03 00:00:00+00", job_title: Senior Data Engineer, salary_mid: 65000, has_salary: true, is_salary_predicted: false}
+          - {vacancy_id: de-2, country_code: de, payload_hash: h_a, loaded_at: "2026-11-02 00:00:00+00", job_title: Lead Analytics Engineer, salary_mid: 9999999, has_salary: true, is_salary_predicted: false}
+          - {vacancy_id: nl-3, country_code: nl, payload_hash: h_b, loaded_at: "2026-11-02 00:00:00+00", job_title: Werkstudent Data Entry, salary_mid: null, has_salary: false, is_salary_predicted: false}
+      - input: ref('adzuna_countries')
+        rows:
+          - {country_code: gb, currency_code: GBP, salary_valid_min: 8000, salary_valid_max: 500000}
+          - {country_code: de, currency_code: EUR, salary_valid_min: 10000, salary_valid_max: 600000}
+          - {country_code: nl, currency_code: EUR, salary_valid_min: 10000, salary_valid_max: 600000}
+      - input: ref('role_families')
+        rows:
+          - {priority: 10, pattern: analytics engineer, role_family: Analytics Engineer}
+          - {priority: 50, pattern: data (engineer|platform), role_family: Data Engineer}
+          - {priority: 100, pattern: data entry, role_family: Data Entry / Admin}
+          - {priority: 120, pattern: data, role_family: Other Data}
+    expect:
+      rows:
+        - {vacancy_id: gb-1, payload_hash: h_old, version_number: 1, version_rank_desc: 2, versions_count: 2, currency_code: GBP, role_family: Data Engineer, seniority: Senior, is_salary_outlier: false, is_salary_reliable: false, prev_salary_mid: null}
+        - {vacancy_id: gb-1, payload_hash: h_new, version_number: 2, version_rank_desc: 1, versions_count: 2, currency_code: GBP, role_family: Data Engineer, seniority: Senior, is_salary_outlier: false, is_salary_reliable: true, prev_salary_mid: 60000}
+        - {vacancy_id: de-2, payload_hash: h_a, version_number: 1, version_rank_desc: 1, versions_count: 1, currency_code: EUR, role_family: Analytics Engineer, seniority: Lead+, is_salary_outlier: true, is_salary_reliable: false, prev_salary_mid: null}
+        - {vacancy_id: nl-3, payload_hash: h_b, version_number: 1, version_rank_desc: 1, versions_count: 1, currency_code: EUR, role_family: Data Entry / Admin, seniority: Junior, is_salary_outlier: false, is_salary_reliable: false, prev_salary_mid: null}

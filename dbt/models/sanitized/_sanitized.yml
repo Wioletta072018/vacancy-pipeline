@@ -1,0 +1,200 @@
+models:
+  - name: san_adzuna__job_versions_validated
+    description: >
+      Нормализованные версии с разметкой: reject_reasons (в карантин), dq_flags (замечания),
+      content_hash (хэш бизнес-содержимого). Единственное место, где живут правила проверки.
+
+  - name: san_adzuna__job_versions
+    description: >
+      Санитайз-зона: версии вакансий, прошедшие проверки, нормализованные и без «ложных версий»
+      (подряд идущие версии с одинаковым content_hash схлопнуты).
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [vacancy_id, payload_hash]
+      - expression_is_true:
+          arguments:
+            expression: "salary_from <= salary_to"
+          config:
+            where: "salary_from is not null and salary_to is not null"
+    columns:
+      - name: vacancy_id
+        data_tests: [not_null]
+      - name: content_hash
+        description: md5 бизнес-полей — без HTML-подсветки, трекинговых параметров и токенов
+        data_tests: [not_null]
+      - name: job_title
+        description: Название без HTML, сущностей и лишних пробелов
+        data_tests: [not_null]
+      - name: job_title_key
+        description: Ключ названия для дедупликации (без регистра, пунктуации, «(m/w/d)»)
+        data_tests: [not_null]
+      - name: description
+        description: Фрагмент описания без HTML (для правил скоринга; в content_hash не входит)
+      - name: employer_key
+        description: md5(страна + работодатель без юрформы) — «Acme Ltd» = «ACME Limited»
+      - name: published_at
+        data_tests:
+          - not_null
+          - not_in_future:
+              arguments:
+                tolerance: "1 day"
+      - name: country_code
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('adzuna_countries')
+                field: country_code
+      - name: contract_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [permanent, contract]
+      - name: contract_time
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [full_time, part_time]
+      - name: salary_from
+        data_tests: [non_negative]
+      - name: salary_to
+        data_tests: [non_negative]
+      - name: vacancy_url
+        description: Адрес объявления без трекинговых параметров, только http(s)
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "position('?' in vacancy_url) = 0 and vacancy_url ~* '^https?://'"
+      - name: latitude
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "latitude between -90 and 90"
+      - name: raw_versions_count
+        description: Сколько годных версий было в raw до схлопывания ложных
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "raw_versions_count >= 1"
+
+  - name: san_adzuna__job_versions_rejected
+    description: Карантин — версии, не прошедшие проверки, с причинами и исходным JSON
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [vacancy_id, payload_hash]
+    columns:
+      - name: reject_reasons
+        description: Причины отбраковки через запятую
+        data_tests: [not_null]
+      - name: payload
+        data_tests: [not_null]
+
+  - name: san_adzuna__vacancy_duplicates
+    description: >
+      Карта дублей между id: одна вакансия, пришедшая с разных джоб-бордов или выложенная
+      повторно. Каноническая — самая ранняя публикация группы.
+    columns:
+      - name: vacancy_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('san_adzuna__job_versions')
+                field: vacancy_id
+      - name: duplicate_group_id
+        description: Одна каноническая вакансия на группу
+        data_tests:
+          - not_null
+          - unique:
+              config:
+                where: "is_canonical"
+      - name: duplicates_in_group
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "duplicates_in_group >= 1"
+
+unit_tests:
+  - name: san_validated_normalizes_and_marks_rejects
+    description: >
+      HTML-подсветка и сущности убираются из названия (флаг html_in_title — только на прочую
+      разметку, подсветка <strong> штатная), «(m/w/d)» и юрформа не попадают
+      в ключи, значения справочников приводятся к нижнему регистру (неизвестные → NULL + флаг),
+      трекинговые параметры срезаются с адреса, невалидные координаты обнуляются,
+      перевёрнутая вилка исправляется. Пустое название, неразбираемая дата, публикация
+      в будущем и неизвестная страна — причины для карантина.
+    model: san_adzuna__job_versions_validated
+    given:
+      - input: ref('stg_adzuna__job_versions')
+        rows:
+          - {vacancy_id: gb-1, country_code: gb, payload_hash: h1, loaded_at: "2026-11-12 00:00:00+00", published_at: "2026-11-11 10:00:00+00", title_raw: "<strong>Data</strong> Engineer &amp; ML<br/>", employer_name_raw: "Acme   Ltd", region_name: London, contract_type_raw: PERMANENT, contract_time_raw: full-time, redirect_url: "https://www.adzuna.co.uk/jobs/land/ad/1?se=abc&v=2", latitude: 51.5, longitude: -0.1, salary_min: 0, salary_max: 70000}
+          - {vacancy_id: de-2, country_code: de, payload_hash: h2, loaded_at: "2026-11-12 00:00:00+00", published_at: "2026-11-11 10:00:00+00", title_raw: "<strong>Data</strong> Engineer (m/w/d)", employer_name_raw: "Quanta Digital GmbH & Co. KG", region_name: Berlin, latitude: 200, longitude: 10, salary_min: 90000, salary_max: 60000}
+          - {vacancy_id: nl-3, country_code: nl, payload_hash: h3, loaded_at: "2026-11-12 00:00:00+00", published_at: null, title_raw: null, employer_name_raw: Orbit BV, region_name: Utrecht}
+          - {vacancy_id: xx-4, country_code: xx, payload_hash: h4, loaded_at: "2026-11-12 00:00:00+00", published_at: "2026-11-20 00:00:00+00", title_raw: Data Analyst, employer_name_raw: Lumen, region_name: Somewhere, redirect_url: "javascript:alert(1)"}
+      - input: ref('adzuna_countries')
+        rows:
+          - {country_code: gb}
+          - {country_code: de}
+          - {country_code: nl}
+    expect:
+      rows:
+        - {vacancy_id: gb-1, job_title: "Data Engineer & ML", job_title_key: data engineer ml, employer_name: Acme Ltd, employer_name_key: acme, contract_type: permanent, contract_time: null, vacancy_url: "https://www.adzuna.co.uk/jobs/land/ad/1", latitude: 51.5, salary_from: null, salary_to: 70000, salary_mid: 70000, reject_reasons: null, dq_flags: "html_in_title,unknown_contract_time"}
+        - {vacancy_id: de-2, job_title: "Data Engineer (m/w/d)", job_title_key: data engineer, employer_name: "Quanta Digital GmbH & Co. KG", employer_name_key: quanta digital, contract_type: null, contract_time: null, vacancy_url: null, latitude: null, salary_from: 60000, salary_to: 90000, salary_mid: 75000, reject_reasons: null, dq_flags: "salary_range_inverted,invalid_coordinates"}
+        - {vacancy_id: nl-3, job_title: null, job_title_key: null, employer_name: Orbit BV, employer_name_key: orbit, contract_type: null, contract_time: null, vacancy_url: null, latitude: null, salary_from: null, salary_to: null, salary_mid: null, reject_reasons: "missing_title,invalid_published_at", dq_flags: null}
+        - {vacancy_id: xx-4, job_title: Data Analyst, job_title_key: data analyst, employer_name: Lumen, employer_name_key: lumen, contract_type: null, contract_time: null, vacancy_url: null, latitude: null, salary_from: null, salary_to: null, salary_mid: null, reject_reasons: "published_in_future,unknown_country", dq_flags: invalid_url}
+
+  - name: san_versions_collapse_false_versions
+    description: >
+      Подряд идущие версии с одинаковым содержимым (поменялась только подсветка или токен)
+      схлопываются в первую; реальные изменения, включая возврат к прежнему содержимому,
+      остаются; отбракованные версии в санитайз-зону не попадают.
+    model: san_adzuna__job_versions
+    given:
+      - input: ref('san_adzuna__job_versions_validated')
+        rows:
+          - {vacancy_id: v1, payload_hash: h1, content_hash: c1, loaded_at: "2026-11-01 00:00:00+00", reject_reasons: null}
+          - {vacancy_id: v1, payload_hash: h2, content_hash: c1, loaded_at: "2026-11-02 00:00:00+00", reject_reasons: null}
+          - {vacancy_id: v1, payload_hash: h3, content_hash: c2, loaded_at: "2026-11-03 00:00:00+00", reject_reasons: null}
+          - {vacancy_id: v2, payload_hash: h4, content_hash: c3, loaded_at: "2026-11-01 00:00:00+00", reject_reasons: missing_title}
+          - {vacancy_id: v3, payload_hash: h5, content_hash: a, loaded_at: "2026-11-01 00:00:00+00", reject_reasons: null}
+          - {vacancy_id: v3, payload_hash: h6, content_hash: b, loaded_at: "2026-11-02 00:00:00+00", reject_reasons: null}
+          - {vacancy_id: v3, payload_hash: h7, content_hash: a, loaded_at: "2026-11-03 00:00:00+00", reject_reasons: null}
+    expect:
+      rows:
+        - {vacancy_id: v1, payload_hash: h1, raw_versions_count: 3}
+        - {vacancy_id: v1, payload_hash: h3, raw_versions_count: 3}
+        - {vacancy_id: v3, payload_hash: h5, raw_versions_count: 3}
+        - {vacancy_id: v3, payload_hash: h6, raw_versions_count: 3}
+        - {vacancy_id: v3, payload_hash: h7, raw_versions_count: 3}
+
+  - name: san_duplicates_group_cross_posts
+    description: >
+      Одна вакансия с разных джоб-бордов (другая юрформа, «(m/w/d)», регистр уже сняты
+      в ключах) в пределах окна — одна группа с самой ранней публикацией во главе.
+      Повтор через 22 дня — новая группа; другой населённый пункт или другая
+      занятость — другая вакансия; без работодателя вакансии не склеиваются.
+    model: san_adzuna__vacancy_duplicates
+    overrides:
+      vars:
+        dedup_window_days: 14
+    given:
+      - input: ref('san_adzuna__job_versions')
+        rows:
+          - {vacancy_id: gb-a, country_code: gb, employer_name_key: acme, job_title_key: data engineer, region_name: London, locality_name: Camden, contract_time: full_time, published_at: "2026-11-01 09:00:00+00", loaded_at: "2026-11-01 10:00:00+00", payload_hash: p1}
+          - {vacancy_id: gb-b, country_code: gb, employer_name_key: acme, job_title_key: data engineer, region_name: London, locality_name: Camden, contract_time: full_time, published_at: "2026-11-03 09:00:00+00", loaded_at: "2026-11-03 10:00:00+00", payload_hash: p2}
+          - {vacancy_id: gb-c, country_code: gb, employer_name_key: acme, job_title_key: data engineer, region_name: London, locality_name: Camden, contract_time: full_time, published_at: "2026-11-25 09:00:00+00", loaded_at: "2026-11-25 10:00:00+00", payload_hash: p3}
+          - {vacancy_id: gb-d, country_code: gb, employer_name_key: acme, job_title_key: data engineer, region_name: London, locality_name: Islington, contract_time: full_time, published_at: "2026-11-02 09:00:00+00", loaded_at: "2026-11-02 10:00:00+00", payload_hash: p4}
+          - {vacancy_id: gb-e, country_code: gb, employer_name_key: acme, job_title_key: data engineer, region_name: London, locality_name: Camden, contract_time: null, published_at: "2026-11-02 09:00:00+00", loaded_at: "2026-11-02 10:00:00+00", payload_hash: p5}
+          - {vacancy_id: gb-f, country_code: gb, employer_name_key: null, job_title_key: data analyst, region_name: Leeds, locality_name: Leeds, contract_time: null, published_at: "2026-11-02 09:00:00+00", loaded_at: "2026-11-02 10:00:00+00", payload_hash: p6}
+          - {vacancy_id: gb-g, country_code: gb, employer_name_key: null, job_title_key: data analyst, region_name: Leeds, locality_name: Leeds, contract_time: null, published_at: "2026-11-03 09:00:00+00", loaded_at: "2026-11-03 10:00:00+00", payload_hash: p7}
+    expect:
+      rows:
+        - {vacancy_id: gb-a, canonical_vacancy_id: gb-a, is_canonical: true, duplicates_in_group: 2}
+        - {vacancy_id: gb-b, canonical_vacancy_id: gb-a, is_canonical: false, duplicates_in_group: 2}
+        - {vacancy_id: gb-c, canonical_vacancy_id: gb-c, is_canonical: true, duplicates_in_group: 1}
+        - {vacancy_id: gb-d, canonical_vacancy_id: gb-d, is_canonical: true, duplicates_in_group: 1}
+        - {vacancy_id: gb-e, canonical_vacancy_id: gb-e, is_canonical: true, duplicates_in_group: 1}
+        - {vacancy_id: gb-f, canonical_vacancy_id: gb-f, is_canonical: true, duplicates_in_group: 1}
+        - {vacancy_id: gb-g, canonical_vacancy_id: gb-g, is_canonical: true, duplicates_in_group: 1}

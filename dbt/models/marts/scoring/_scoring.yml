@@ -1,0 +1,163 @@
+models:
+  - name: fct_vacancy_scores
+    description: >
+      Скоринг вакансий по поисковым заданиям из админки. Одна строка — каноническая вакансия
+      в задании. Читают админка (раздел «Вакансии по скорингу») и Metabase.
+    config:
+      contract:
+        enforced: true  # схему читает админка (unmanaged-модель Django)
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [search_profile_id, vacancy_id]
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [search_profile_id, rank_in_profile]
+      - expression_is_true:
+          name: vacancy_score_is_sum_of_parts
+          arguments:
+            expression: "abs(score - (rule_points + salary_points + freshness_points)) <= 0.02"
+      - expression_is_true:
+          name: vacancy_score_freshness_is_bounded
+          arguments:
+            expression: "freshness_points >= 0 and freshness_points <= 100"
+    columns:
+      - name: score_id
+        data_type: text
+        data_tests: [unique, not_null]
+      - name: search_profile_id
+        data_type: bigint
+        data_tests: [not_null]
+      - name: profile_name
+        data_type: text
+        data_tests: [not_null]
+      - name: scoring_model_name
+        data_type: text
+        data_tests: [not_null]
+      - name: vacancy_id
+        data_type: text
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_vacancies')
+                field: vacancy_id
+              config:
+                where: "true"
+      - name: job_title
+        data_type: text
+        data_tests: [not_null]
+      - name: employer_name
+        data_type: text
+      - name: location_name
+        data_type: text
+      - name: country_code
+        data_type: text
+        data_tests: [not_null]
+      - name: seniority
+        data_type: text
+      - name: role_family
+        data_type: text
+      - name: salary_from
+        data_type: numeric(14, 2)
+      - name: salary_to
+        data_type: numeric(14, 2)
+      - name: currency_code
+        data_type: text
+      - name: is_salary_predicted
+        data_type: boolean
+      - name: is_salary_outlier
+        data_type: boolean
+        description: Зарплата вне правдоподобного диапазона страны — в скоринге не учитывается
+      - name: published_at
+        data_type: timestamptz
+      - name: vacancy_url
+        data_type: text
+      - name: score
+        data_type: numeric(8, 2)
+        description: Итоговый балл (правила + зарплата + свежесть)
+        data_tests: [not_null]
+      - name: rule_points
+        data_type: numeric(8, 2)
+      - name: salary_points
+        data_type: numeric(8, 2)
+      - name: freshness_points
+        data_type: numeric(8, 2)
+      - name: matched_rules
+        data_type: text
+        description: Сработавшие правила с баллами, по убыванию
+      - name: rank_in_profile
+        data_type: integer
+        description: Место в задании (скрытые — в конце)
+        data_tests: [not_null]
+      - name: is_hidden
+        data_type: boolean
+        data_tests: [not_null]
+      - name: duplicates_in_group
+        data_type: integer
+      - name: scored_at
+        data_type: timestamptz
+
+unit_tests:
+  - name: vacancy_scores_apply_rules_salary_and_freshness
+    description: >
+      Правила contains / equals / regex без учёта регистра, отрицательные баллы, потолок
+      зарплаты, штраф за оценочную зарплату, полураспад свежести, скрытые — в конце рейтинга.
+    model: fct_vacancy_scores
+    overrides:
+      vars:
+        scoring_reference_ts: "2026-12-02 00:00:00+00"
+    given:
+      - input: ref('int_scoring__candidates')
+        rows:
+          # 2 дня = 1 период полураспада → свежесть 10; зарплата выше цели → полный вес 30
+          - {search_profile_id: 1, profile_name: UK, scoring_model_id: 7, scoring_model_name: DE, salary_target: 80000, salary_weight: 30, freshness_weight: 20, freshness_half_life_days: 2, predicted_salary_penalty: 5, vacancy_id: gb-1, country_code: gb, job_title: Senior Data Engineer, description: "Stack: Python, dbt. Remote.", seniority: Senior, role_family: Data Engineer, salary_mid: 90000, is_salary_predicted: false, is_salary_outlier: false, published_at: "2026-11-30 00:00:00+00", duplicates_in_group: 1, is_hidden: false}
+          # оценочная зарплата: половина цели → 15 − штраф 5; свежая (0 дней) → 20; junior −20
+          - {search_profile_id: 1, profile_name: UK, scoring_model_id: 7, scoring_model_name: DE, salary_target: 80000, salary_weight: 30, freshness_weight: 20, freshness_half_life_days: 2, predicted_salary_penalty: 5, vacancy_id: gb-2, country_code: gb, job_title: Junior Data Engineer, description: null, seniority: Junior, role_family: Data Engineer, salary_mid: 40000, is_salary_predicted: true, is_salary_outlier: false, published_at: "2026-12-02 00:00:00+00", duplicates_in_group: 2, is_hidden: false}
+          # скрыта оператором: высокий балл, но в рейтинге последняя; выброс зарплаты → 0
+          - {search_profile_id: 1, profile_name: UK, scoring_model_id: 7, scoring_model_name: DE, salary_target: 80000, salary_weight: 30, freshness_weight: 20, freshness_half_life_days: 2, predicted_salary_penalty: 5, vacancy_id: gb-3, country_code: gb, job_title: Lead DATA ENGINEER, description: "AIRFLOW and dbt", seniority: Lead+, role_family: Data Engineer, salary_mid: 9999999, is_salary_predicted: false, is_salary_outlier: true, published_at: "2026-11-28 00:00:00+00", duplicates_in_group: 1, is_hidden: true}
+      - input: ref('stg_control__scoring_rules')
+        rows:
+          - {rule_id: 1, scoring_model_id: 7, rule_field: role_family, match_type: equals, rule_value: data engineer, points: 25, rule_label: "role_family = DE +25"}
+          - {rule_id: 2, scoring_model_id: 7, rule_field: description, match_type: contains, rule_value: DBT, points: 8, rule_label: "dbt +8"}
+          - {rule_id: 3, scoring_model_id: 7, rule_field: title, match_type: regex, rule_value: '\m(senior|lead)\M', points: 10, rule_label: "senior|lead +10"}
+          - {rule_id: 4, scoring_model_id: 7, rule_field: seniority, match_type: equals, rule_value: Junior, points: -20, rule_label: "junior -20"}
+          - {rule_id: 5, scoring_model_id: 99, rule_field: title, match_type: contains, rule_value: data, points: 50, rule_label: "чужая модель"}
+    expect:
+      rows:
+        - {vacancy_id: gb-1, rule_points: "43.00", salary_points: "30.00", freshness_points: "10.00", score: "83.00", rank_in_profile: 1, matched_rules: "role_family = DE +25; senior|lead +10; dbt +8"}
+        - {vacancy_id: gb-2, rule_points: "5.00", salary_points: "10.00", freshness_points: "20.00", score: "35.00", rank_in_profile: 2, matched_rules: "role_family = DE +25; junior -20"}
+        - {vacancy_id: gb-3, rule_points: "43.00", salary_points: "0.00", freshness_points: "5.00", score: "48.00", rank_in_profile: 3, matched_rules: "role_family = DE +25; senior|lead +10; dbt +8"}
+
+  - name: scoring_candidates_map_duplicates_to_canonical
+    description: Задание нашло кросс-пост — в скоринг попадает каноническая вакансия, один раз
+    model: int_scoring__candidates
+    given:
+      - input: ref('stg_adzuna__search_hits')
+        rows:
+          - {search_profile_id: 1, vacancy_id: gb-dup}
+          - {search_profile_id: 1, vacancy_id: gb-main}
+          - {search_profile_id: 2, vacancy_id: gb-dup}
+      - input: ref('san_adzuna__vacancy_duplicates')
+        rows:
+          - {vacancy_id: gb-main, canonical_vacancy_id: gb-main, duplicates_in_group: 2}
+          - {vacancy_id: gb-dup, canonical_vacancy_id: gb-main, duplicates_in_group: 2}
+      - input: ref('stg_control__search_profiles')
+        rows:
+          - {search_profile_id: 1, profile_name: UK, scoring_model_id: null, salary_target: 80000}
+          - {search_profile_id: 2, profile_name: UK2, scoring_model_id: 8, salary_target: null}
+      - input: ref('stg_control__scoring_models')
+        rows:
+          - {scoring_model_id: 7, scoring_model_name: По умолчанию, is_default: true, salary_weight: 30, freshness_weight: 20, freshness_half_life_days: 7, predicted_salary_penalty: 5}
+          - {scoring_model_id: 8, scoring_model_name: Другая, is_default: false, salary_weight: 10, freshness_weight: 0, freshness_half_life_days: 3, predicted_salary_penalty: 0}
+      - input: ref('int_adzuna__job_versions_ranked')
+        rows:
+          - {vacancy_id: gb-main, version_rank_desc: 1, job_title: Data Engineer, country_code: gb}
+          - {vacancy_id: gb-main, version_rank_desc: 2, job_title: Old title, country_code: gb}
+      - input: ref('stg_control__hidden_vacancies')
+        rows:
+          - {vacancy_id: gb-main}
+    expect:
+      rows:
+        - {search_profile_id: 1, vacancy_id: gb-main, job_title: Data Engineer, scoring_model_name: По умолчанию, salary_weight: "30.00", is_hidden: true, duplicates_in_group: 2}
+        - {search_profile_id: 2, vacancy_id: gb-main, job_title: Data Engineer, scoring_model_name: Другая, salary_weight: "10.00", is_hidden: true, duplicates_in_group: 2}
