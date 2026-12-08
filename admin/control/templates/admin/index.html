@@ -1,0 +1,6 @@
+{% extends "admin/index.html" %}
+{% load pipeline %}
+{% block content %}
+{% if user.is_staff %}{% pipeline_status_panel %}{% endif %}
+{{ block.super }}
+{% endblock %}
