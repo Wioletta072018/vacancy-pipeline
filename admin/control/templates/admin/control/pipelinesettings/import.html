@@ -1,0 +1,23 @@
+{% extends "admin/base_site.html" %}
+{% block breadcrumbs %}
+<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Начало</a> › <a href="{% url 'admin:control_pipelinesettings_changelist' %}">Настройки пайплайна</a> › Загрузка YAML</div>
+{% endblock %}
+{% block content %}
+<div id="content-main">
+  <p>Задания и модели скоринга добавляются и обновляются по названию. Правила модели заменяются целиком.
+     Формат — как в <code>config/pipeline.yaml</code> (схема <code>config/pipeline.schema.json</code>).</p>
+  {% if error %}<ul class="errorlist"><li><pre style="white-space:pre-wrap">{{ error }}</pre></li></ul>{% endif %}
+  {% if result %}<p class="success" style="color:#2e7d32"><b>{{ result.summary }}</b></p>
+    {% if result.created %}<p>Добавлено: {{ result.created|join:", " }}</p>{% endif %}
+    {% if result.updated %}<p>Обновлено: {{ result.updated|join:", " }}</p>{% endif %}
+    {% if result.deleted %}<p>Удалено: {{ result.deleted|join:", " }}</p>{% endif %}
+  {% endif %}
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    <p><input type="file" name="config" accept=".yaml,.yml" required></p>
+    <p><label><input type="checkbox" name="dry_run" checked> только проверить, без изменений</label></p>
+    <p><label><input type="checkbox" name="prune"> удалить задания и модели, которых нет в файле</label></p>
+    <p><input type="submit" class="default" value="Загрузить"></p>
+  </form>
+</div>
+{% endblock %}
