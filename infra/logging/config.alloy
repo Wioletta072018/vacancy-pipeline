@@ -1,0 +1,87 @@
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "15s"
+
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=" + coalesce(sys.env("COMPOSE_PROJECT_NAME"), "vacancies")]
+  }
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.containers.rules
+  labels        = { job = "docker" }
+  forward_to    = [loki.write.local.receiver]
+}
+
+local.file_match "airflow_task_logs" {
+  path_targets = [{
+    __path__ = "/airflow-logs/dag_id=*/run_id=*/task_id=*/**/*.log",
+    job      = "airflow-task-logs",
+  }]
+  sync_period = "15s"
+}
+
+loki.source.file "airflow_task_logs" {
+  targets       = local.file_match.airflow_task_logs.targets
+  tail_from_end = false
+  forward_to    = [loki.process.airflow_task_logs.receiver]
+}
+
+loki.process "airflow_task_logs" {
+  // dag_id=…/run_id=…/task_id=…/[map_index=…/]attempt=N.log
+  stage.regex {
+    source     = "filename"
+    expression = "dag_id=(?P<dag_id>[^/]+)/run_id=(?P<run_id>[^/]+)/task_id=(?P<task_id>[^/]+)/(?:map_index=[^/]+/)?attempt=(?P<attempt>\\d+)\\.log$"
+  }
+
+  // низкая кардинальность — в метки, run_id и attempt — в структурные метаданные
+  stage.labels {
+    values = { dag_id = "", task_id = "" }
+  }
+
+  stage.structured_metadata {
+    values = { run_id = "", attempt = "" }
+  }
+
+  // логи задач Airflow 3 — JSON (structlog)
+  stage.json {
+    expressions = { level = "level" }
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+
+  // имя файла уникально для запуска: как метка раздуло бы кардинальность
+  stage.label_drop {
+    values = ["filename"]
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = coalesce(sys.env("LOKI_PUSH_URL"), "http://loki:3100/loki/api/v1/push")
+  }
+
+  external_labels = { stack = "vacancies" }
+}

@@ -1,0 +1,43 @@
+{
+	email {$ACME_EMAIL}
+	admin off
+	{$CADDY_GLOBAL_OPTIONS}
+}
+
+(common) {
+	# доступ только из PROXY_ALLOW_CIDRS (по умолчанию — отовсюду)
+	@denied not remote_ip {$PROXY_ALLOW_CIDRS:0.0.0.0/0 ::/0}
+	respond @denied "Forbidden" 403
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+	log
+}
+
+admin.{$PUBLIC_DOMAIN} {
+	import common
+	reverse_proxy admin:8000
+}
+
+airflow.{$PUBLIC_DOMAIN} {
+	import common
+	reverse_proxy airflow-apiserver:8080
+}
+
+bi.{$PUBLIC_DOMAIN} {
+	import common
+	reverse_proxy metabase:3000
+}
+
+grafana.{$PUBLIC_DOMAIN} {
+	import common
+	reverse_proxy grafana:3000
+}
+
+# healthcheck контейнера; порт не публикуется
+http://:8099 {
+	respond /healthz "ok" 200
+}
