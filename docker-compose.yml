@@ -1,0 +1,634 @@
+name: vacancies
+
+# json-file с ротацией 5 × 10 МБ; Alloy копирует эти логи в Loki (хранение 30 дней)
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-hardening: &hardening
+  security_opt: ["no-new-privileges:true"]
+
+# Процессы без root: все capabilities сброшены
+x-hardening-nonroot: &hardening-nonroot
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+# Образ с pg_dump 17 и rclone; root без capabilities, файловая система только для чтения
+x-backup-common: &backup-common
+  image: ${IMAGE_PREFIX:-vacancies}-backup:${IMAGE_TAG:-dev}  # собирает сервис backup
+  logging: *default-logging
+  <<: *hardening-nonroot
+  read_only: true
+  tmpfs: [/tmp, /var/lib/postgresql/data]  # второе — вместо анонимного тома из образа postgres
+  volumes:
+    - backups:/backups
+  restart: unless-stopped
+
+x-admin-common: &admin-common
+  image: ${IMAGE_PREFIX:-vacancies}-admin:${IMAGE_TAG:-dev}  # собирает сервис admin-init
+  logging: *default-logging
+  <<: *hardening-nonroot
+  read_only: true
+  tmpfs: [/tmp]
+  networks: [data]
+  environment: &admin-env
+    DWH_HOST: dwh
+    DWH_PORT: "5432"
+    DWH_DB: dwh
+    ADMIN_DB_USER: admin_app
+    ADMIN_DB_PASSWORD: ${DWH_ADMIN_APP_PASSWORD}
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+    DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost}
+    DJANGO_CSRF_TRUSTED_ORIGINS: ${DJANGO_CSRF_TRUSTED_ORIGINS:-http://localhost:${ADMIN_HOST_PORT:-8081},http://127.0.0.1:${ADMIN_HOST_PORT:-8081}}
+    DJANGO_HTTPS: ${DJANGO_HTTPS:-}  # пусто: включено, если задан PUBLIC_DOMAIN
+    PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-}
+    PIPELINE_CONFIG_PATH: /app/config/pipeline.yaml
+    APP_VERSION: ${IMAGE_TAG:-dev}
+  volumes:
+    - ./config:/app/config:ro
+
+x-airflow-common: &airflow-common
+  image: ${IMAGE_PREFIX:-vacancies}-airflow:${IMAGE_TAG:-dev}  # собирает сервис airflow-init
+  logging: *default-logging
+  <<: *hardening-nonroot
+  networks: [data]
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:${AIRFLOW_DB_PASSWORD}@metadata-db/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: UTC
+    AIRFLOW__CORE__PARALLELISM: "8"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    # общий для api-server и scheduler, иначе токены задач подписаны разными ключами
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
+    AIRFLOW__API_AUTH__JWT_ISSUER: airflow
+    AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY}
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-30}
+    PIPELINE_TICK_CRON: ${PIPELINE_TICK_CRON:-*/15 * * * *}
+    ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}  # колбэки DAG выполняются и в dag-processor
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags:ro
+    - ./dbt:/opt/airflow/dbt:ro
+    - airflow-logs:/opt/airflow/logs
+    - dbt-artifacts:/opt/airflow/dbt-artifacts
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on: &airflow-common-depends-on
+    metadata-db:
+      condition: service_healthy
+    dwh:
+      condition: service_healthy
+
+# Доступ к DWH и Adzuna — только там, где выполняются задачи (LocalExecutor в планировщике)
+x-pipeline-env: &pipeline-env
+    AIRFLOW_CONN_DWH_LOADER: '{"conn_type": "postgres", "host": "dwh", "port": 5432, "schema": "dwh", "login": "loader", "password": "${DWH_LOADER_PASSWORD}"}'
+    DWH_DSN: host=dwh port=5432 dbname=dwh user=loader password=${DWH_LOADER_PASSWORD}  # для CLI
+    DWH_HOST: dwh
+    DWH_PORT: "5432"
+    DWH_DB: dwh
+    DBT_USER: transformer
+    DBT_PASSWORD: ${DWH_TRANSFORMER_PASSWORD}
+    DBT_PROFILES_DIR: /opt/airflow/dbt
+    DBT_ARTIFACTS_DIR: /opt/airflow/dbt-artifacts
+    DBT_TARGET_PATH: /opt/airflow/dbt-artifacts/manual/target  # make dbt; DAG задаёт свои пути
+    DBT_LOG_PATH: /opt/airflow/dbt-artifacts/manual/logs
+    DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+    # что и как часто искать — в поисковых заданиях админки
+    ADZUNA_BASE_URL: ${ADZUNA_BASE_URL:-https://api.adzuna.com/v1/api}
+    ADZUNA_APP_ID: ${ADZUNA_APP_ID:-}
+    ADZUNA_APP_KEY: ${ADZUNA_APP_KEY:-}
+    ADZUNA_MAX_DAYS_OLD_CAP: ${ADZUNA_MAX_DAYS_OLD_CAP:-30}
+    HTTP_USER_AGENT: ${HTTP_USER_AGENT:-vacancy-pipeline/3.0}
+    HTTP_MIN_INTERVAL_SECONDS: ${HTTP_MIN_INTERVAL_SECONDS:-3}
+    HTTP_MAX_ATTEMPTS: ${HTTP_MAX_ATTEMPTS:-5}
+
+services:
+  metadata-db:
+    image: postgres:17
+    logging: *default-logging
+    <<: *hardening
+    networks: [data]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${METADATA_DB_ADMIN_PASSWORD}
+      POSTGRES_DB: postgres
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD}
+      METABASE_DB_PASSWORD: ${METABASE_DB_PASSWORD}
+    volumes:
+      - metadata-db-data:/var/lib/postgresql/data
+      - ./infra/metadata-db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # по TCP: во время init-скриптов временный сервер слушает только сокет
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  dwh:
+    image: postgres:17
+    logging: *default-logging
+    <<: *hardening
+    networks: [data, edge]  # edge — только для порта на 127.0.0.1
+    environment:
+      POSTGRES_USER: dwh_admin
+      POSTGRES_PASSWORD: ${DWH_ADMIN_PASSWORD}
+      POSTGRES_DB: dwh
+      DWH_LOADER_PASSWORD: ${DWH_LOADER_PASSWORD}
+      DWH_TRANSFORMER_PASSWORD: ${DWH_TRANSFORMER_PASSWORD}
+      DWH_BI_PASSWORD: ${DWH_BI_PASSWORD}
+      DWH_ADMIN_APP_PASSWORD: ${DWH_ADMIN_APP_PASSWORD}
+    shm_size: 256m
+    ports:
+      - "127.0.0.1:${DWH_HOST_PORT:-5433}:5432"
+    volumes:
+      - dwh-data:/var/lib/postgresql/data
+      - ./infra/dwh/init:/docker-entrypoint-initdb.d:ro
+      - ./infra/dwh/sql:/opt/dwh-sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U dwh_admin -d dwh"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # Админка не зависит от Airflow: при его недоступности заявки ждут тика расписания
+  # Каждый образ собирает ровно один сервис, остальные ссылаются на тег: если один тег пишут
+  # несколько сборок сразу, Docker Desktop падает с «image … already exists».
+  admin-init:
+    <<: *admin-common
+    build:
+      context: .
+      dockerfile: admin/Dockerfile
+    command: ["init"]
+    environment:
+      <<: *admin-env
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+    restart: "no"
+    depends_on:
+      dwh:
+        condition: service_healthy
+
+  admin:
+    <<: *admin-common
+    command: ["serve"]
+    environment:
+      <<: *admin-env
+      AIRFLOW_API_URL: http://airflow-apiserver:8080
+      AIRFLOW_UI_URL: ${AIRFLOW_UI_URL:-}  # пусто: https://airflow.<PUBLIC_DOMAIN> или localhost
+      AIRFLOW_HOST_PORT: ${AIRFLOW_HOST_PORT:-8080}
+      AIRFLOW_API_USER: ${AIRFLOW_PANEL_USER:-admin-panel}
+      AIRFLOW_API_PASSWORD: ${AIRFLOW_PANEL_PASSWORD}
+    networks: [data, edge]
+    ports:
+      - "127.0.0.1:${ADMIN_HOST_PORT:-8081}:8000"
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    depends_on:
+      admin-init:
+        condition: service_completed_successfully
+      dwh:
+        condition: service_healthy
+
+  # Набор копий: DWH (raw, control), Airflow, Metabase; каждая проверяется восстановлением
+  # во временную БД. Пароли БД есть, выхода в интернет нет: в S3 выгружает backup-offsite.
+  backup:
+    <<: *backup-common
+    build:
+      context: infra/backup
+    networks: [data]
+    environment:
+      PGHOST: dwh
+      PGUSER: dwh_admin
+      PGPASSWORD: ${DWH_ADMIN_PASSWORD}
+      PGDATABASE: dwh
+      META_PGHOST: metadata-db
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD}
+      METABASE_DB_PASSWORD: ${METABASE_DB_PASSWORD}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+    healthcheck:
+      test: ["CMD", "bash", "/scripts/healthcheck.sh", "local"]
+      interval: 5m
+      timeout: 10s
+      retries: 3
+      start_period: 10m
+    depends_on:
+      dwh:
+        condition: service_healthy
+      metadata-db:
+        condition: service_healthy
+
+  # Шифрует (rclone crypt) и выгружает проверенные наборы в S3; без BACKUP_S3_BUCKET спит.
+  # Видит только том с копиями и интернет, но не базы.
+  backup-offsite:
+    <<: *backup-common
+    networks: [edge]
+    entrypoint: ["/bin/bash", "/scripts/offsite.sh"]
+    environment:
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-vacancies}
+      BACKUP_S3_PROVIDER: ${BACKUP_S3_PROVIDER:-AWS}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-}
+      BACKUP_S3_RETENTION_DAYS: ${BACKUP_S3_RETENTION_DAYS:-30}
+      BACKUP_ENCRYPTION_PASSWORD: ${BACKUP_ENCRYPTION_PASSWORD:-}
+    healthcheck:
+      test: ["CMD", "bash", "/scripts/healthcheck.sh", "offsite"]
+      interval: 5m
+      timeout: 10s
+      retries: 3
+      start_period: 30m
+
+  # Раз в минуту: диск, здоровье сервисов, свежесть данных, витрин и копий, очередь заявок,
+  # сертификат. Проблема → ALERT_WEBHOOK_URL; каждый цикл — пинг WATCHDOG_HEARTBEAT_URL, чтобы
+  # внешний сервис заметил, если пропадёт весь сервер.
+  watchdog:
+    <<: *admin-common
+    command: ["watchdog"]
+    networks: [data, logs, edge]
+    environment:
+      <<: *admin-env
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      WATCHDOG_HEARTBEAT_URL: ${WATCHDOG_HEARTBEAT_URL:-}
+      WATCHDOG_INSTANCE: ${WATCHDOG_INSTANCE:-vacancies}
+      WATCHDOG_DISK_MIN_FREE_PCT: ${WATCHDOG_DISK_MIN_FREE_PCT:-15}
+      WATCHDOG_DISK_MIN_FREE_GB: ${WATCHDOG_DISK_MIN_FREE_GB:-5}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_OFFSITE: ${BACKUP_S3_BUCKET:+1}
+    volumes:
+      - ./config:/app/config:ro
+      - backups:/backups:ro  # свежесть копий и место на диске томов
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/watchdog.alive') > 300)"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+      start_period: 2m
+    restart: unless-stopped
+    depends_on:
+      admin-init:
+        condition: service_completed_successfully
+
+  smoke:
+    <<: *admin-common
+    profiles: [smoke]
+    networks: [data, logs]
+    # режим в entrypoint: аргументы `docker compose run smoke -m e2e` заменяют command целиком
+    entrypoint: ["/app/admin/docker-entrypoint.sh", "smoke"]
+    environment:
+      ADMIN_URL: http://admin:8000
+      ADMIN_USER: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      AIRFLOW_URL: http://airflow-apiserver:8080
+      METABASE_URL: http://metabase:3000
+      MB_ADMIN_EMAIL: ${MB_ADMIN_EMAIL}
+      MB_ADMIN_PASSWORD: ${MB_ADMIN_PASSWORD}
+      GRAFANA_URL: http://grafana:3000
+      LOKI_URL: http://loki:3100
+      SMOKE_E2E: ${SMOKE_E2E:-0}
+      SMOKE_TIMEOUT_SECONDS: ${SMOKE_TIMEOUT_SECONDS:-900}
+    restart: "no"
+    depends_on:
+      admin:
+        condition: service_healthy
+
+  airflow-init:
+    <<: *airflow-common
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+      args:
+        AIRFLOW_VERSION: ${AIRFLOW_VERSION:-3.4.0}
+    cap_drop: []  # root с CHOWN для томов
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -e
+        mkdir -p /opt/airflow/logs /opt/airflow/dbt-artifacts
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs /opt/airflow/dbt-artifacts
+        exec /entrypoint airflow version
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER:-admin}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+    user: "0:0"  # root нужен только для chown томов
+
+  # Учётка, которой админка запускает DAG, и таблицы raw — уже не от root
+  airflow-bootstrap:
+    <<: *airflow-common
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        # create для существующего пользователя пароль не меняет
+        airflow users create --role User --username "$${AIRFLOW_PANEL_USER}" \
+          --password "$${AIRFLOW_PANEL_PASSWORD}" --firstname Admin --lastname Panel \
+          --email panel@example.com || true
+        airflow users reset-password --username "$${AIRFLOW_PANEL_USER}" \
+          --password "$${AIRFLOW_PANEL_PASSWORD}"
+        # администратора создаёт airflow-init; пароль из .env главнее, как у админки
+        airflow users reset-password --username "$${AIRFLOW_ADMIN_USER}" \
+          --password "$${AIRFLOW_ADMIN_PASSWORD}"
+        vacancy-ingest ensure-schema
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW_PANEL_USER: ${AIRFLOW_PANEL_USER:-admin-panel}
+      AIRFLOW_PANEL_PASSWORD: ${AIRFLOW_PANEL_PASSWORD}
+      AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+      DWH_DSN: host=dwh port=5432 dbname=dwh user=loader password=${DWH_LOADER_PASSWORD}
+    restart: "no"
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-apiserver:
+    <<: *airflow-common
+    # за HTTPS-прокси cookie сессии — только по HTTPS
+    command:
+      - bash
+      - -c
+      - |
+        if [ -n "$${PUBLIC_DOMAIN:-}" ]; then export AIRFLOW__FAB__COOKIE_SECURE=True; fi
+        exec airflow api-server
+    environment:
+      <<: *airflow-common-env
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-}
+    networks: [data, edge]
+    ports:
+      - "127.0.0.1:${AIRFLOW_HOST_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-bootstrap:
+        condition: service_completed_successfully
+
+  # LocalExecutor: загрузка и dbt выполняются здесь; edge — для запросов к Adzuna
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    environment:
+      <<: [*airflow-common-env, *pipeline-env]
+    networks: [data, edge]
+    mem_limit: ${SCHEDULER_MEM_LIMIT:-3g}
+    stop_grace_period: 2m  # задачам — дописать страницу и закоммитить
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+      mock-api:
+        condition: service_healthy
+        required: false  # только с профилем mock
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  metabase:
+    image: ${METABASE_IMAGE:-metabase/metabase:v0.64.9.x}
+    logging: *default-logging
+    <<: *hardening
+    networks: [data, edge]
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_HOST: metadata-db
+      MB_DB_PORT: "5432"
+      MB_DB_DBNAME: metabase
+      MB_DB_USER: metabase
+      MB_DB_PASS: ${METABASE_DB_PASSWORD}
+      MB_ENCRYPTION_SECRET_KEY: ${MB_ENCRYPTION_SECRET_KEY}  # шифрует реквизиты подключений
+      MB_SESSION_SECRET_KEY: ${MB_SESSION_SECRET_KEY}
+      MB_SITE_LOCALE: ru
+      MB_REPORT_TIMEZONE: UTC
+      MB_ANON_TRACKING_ENABLED: "false"
+      MB_CHECK_FOR_UPDATES: "false"
+      JAVA_OPTS: -Xmx1g
+    mem_limit: 2g
+    ports:
+      - "127.0.0.1:${METABASE_HOST_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail -s http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+    depends_on:
+      metadata-db:
+        condition: service_healthy
+
+  # Одноразово: админ, подключение к DWH ролью bi_reader, дашборды
+  metabase-init:
+    image: python:3.12-slim
+    logging: *default-logging
+    <<: *hardening-nonroot
+    user: "65534:65534"
+    read_only: true
+    networks: [data]
+    command: ["python", "/app/provision.py"]
+    environment:
+      MB_URL: http://metabase:3000
+      MB_PUBLIC_URL: ${PUBLIC_DOMAIN:+https://bi.${PUBLIC_DOMAIN}}
+      MB_ADMIN_EMAIL: ${MB_ADMIN_EMAIL}
+      MB_ADMIN_PASSWORD: ${MB_ADMIN_PASSWORD}
+      DWH_HOST: dwh
+      DWH_PORT: "5432"
+      DWH_DB: dwh
+      DWH_BI_USER: bi_reader
+      DWH_BI_PASSWORD: ${DWH_BI_PASSWORD}
+    volumes:
+      - ./metabase:/app:ro
+    restart: "no"
+    depends_on:
+      metabase:
+        condition: service_healthy
+      dwh:
+        condition: service_healthy  # Metabase проверяет соединение при сохранении
+
+  mock-api:
+    image: python:3.12-slim
+    logging: *default-logging
+    <<: *hardening-nonroot
+    user: "65534:65534"
+    read_only: true
+    networks: [edge]
+    profiles: [mock]
+    command: ["python", "/app/server.py"]
+    environment:
+      MOCK_FAIL_RATE: ${MOCK_FAIL_RATE:-0.05}
+      MOCK_JOBS: ${MOCK_JOBS:-6000}
+      MOCK_DAYS: ${MOCK_DAYS:-45}
+    volumes:
+      - ./mock_api:/app:ro
+    ports:
+      - "127.0.0.1:${MOCK_HOST_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # HTTPS-вход (профиль proxy): COMPOSE_PROFILES=proxy, PUBLIC_DOMAIN и ACME_EMAIL в .env.
+  # Сертификаты Let's Encrypt — в томе caddy-data; терять его не стоит (лимиты выпуска).
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2.11}
+    profiles: [proxy]
+    logging: *default-logging
+    <<: *hardening-nonroot
+    cap_add: [NET_BIND_SERVICE]  # порты 80 и 443
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [edge]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -z "$${PUBLIC_DOMAIN}" ] || [ -z "$${ACME_EMAIL}" ]; then
+          echo "caddy: задайте PUBLIC_DOMAIN и ACME_EMAIL в .env" >&2
+          exit 1
+        fi
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      PROXY_ALLOW_CIDRS: ${PROXY_ALLOW_CIDRS:-0.0.0.0/0 ::/0}
+      CADDY_GLOBAL_OPTIONS: ${CADDY_GLOBAL_OPTIONS:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./infra/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8099/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    depends_on:
+      - admin
+
+  loki:
+    image: ${LOKI_IMAGE:-grafana/loki:3.7.11}
+    logging: *default-logging
+    <<: *hardening-nonroot
+    networks: [logs, edge]
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./infra/logging/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki  # чанки, индекс и WAL
+    ports:
+      - "127.0.0.1:${LOKI_HOST_PORT:-3100}:3100"
+    restart: unless-stopped
+
+  alloy:
+    image: ${ALLOY_IMAGE:-grafana/alloy:v1.20.1}
+    logging: *default-logging
+    <<: *hardening
+    networks: [logs, edge]
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data  # позиции чтения переживают рестарт
+      - /etc/alloy/config.alloy
+    environment:
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-vacancies}
+      LOKI_PUSH_URL: http://loki:3100/loki/api/v1/push
+    volumes:
+      - ./infra/logging/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy-data:/var/lib/alloy/data
+      - airflow-logs:/airflow-logs:ro
+      # Доступ к сокету равен root на хосте; в проде — docker-socket-proxy только на чтение
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "127.0.0.1:${ALLOY_HOST_PORT:-12345}:12345"
+    restart: unless-stopped
+    depends_on:
+      - loki  # loki.write сам повторяет отправку
+
+  grafana:
+    image: ${GRAFANA_IMAGE:-grafana/grafana:13.1.11}
+    logging: *default-logging
+    <<: *hardening-nonroot
+    networks: [logs, edge]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./infra/logging/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/logging/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3001}:3000"
+    restart: unless-stopped
+    depends_on:
+      - loki
+
+networks:
+  data:
+    internal: true
+  logs:
+    internal: true
+  edge: {}
+
+volumes:
+  metadata-db-data:
+  dwh-data:
+  backups:
+  airflow-logs:
+  dbt-artifacts:
+  loki-data:
+  alloy-data:
+  grafana-data:
+  caddy-data:
+  caddy-config:
