@@ -1,0 +1,117 @@
+name: CD
+
+# Тег vX.Y.Z: весь CI → образы в GHCR → деплой со смоуком и автооткатом. Подтверждение
+# деплоя — правилом Required reviewers окружения production в настройках репозитория.
+# Передеплой: Run workflow с «Use workflow from» = тег (из ветки запуск отклоняется).
+#
+# Секреты production: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS,
+# GHCR_READ_USER и GHCR_READ_TOKEN (read:packages). .env приложения — только на сервере.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  RELEASE: ${{ github.ref_name }}
+
+jobs:
+  release-ref:
+    name: Запуск из тега релиза
+    runs-on: ubuntu-latest
+    steps:
+      - name: Проверка ref
+        run: |
+          if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::CD запускается только из тега vX.Y.Z, а не из $GITHUB_REF"
+            exit 1
+          fi
+
+  ci:
+    needs: release-ref
+    uses: ./.github/workflows/ci.yml
+
+  images:
+    name: Образы → GHCR
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - component: airflow
+            dockerfile: airflow/Dockerfile
+          - component: admin
+            dockerfile: admin/Dockerfile
+          - component: backup
+            context: infra/backup
+            dockerfile: infra/backup/Dockerfile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Имя образа в нижнем регистре
+        run: echo "IMAGE=${REGISTRY}/${GITHUB_REPOSITORY,,}-${{ matrix.component }}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: ${{ matrix.context || '.' }}
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ env.RELEASE }}
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.RELEASE }}
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  deploy:
+    name: Деплой на production (смоук + автооткат)
+    needs: images
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false  # деплой не прерывается
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Архив релиза из тега
+        run: git archive --format=tar.gz -o release.tgz HEAD
+      - name: SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Деплой
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER_NAME: ${{ secrets.DEPLOY_USER }}
+          GHCR_USER: ${{ secrets.GHCR_READ_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: |
+          target="${USER_NAME}@${HOST}"
+          ssh_opts=(-i ~/.ssh/id_deploy -o BatchMode=yes)
+          prefix="${REGISTRY}/${GITHUB_REPOSITORY,,}"
+          scp "${ssh_opts[@]}" release.tgz scripts/deploy.sh "$target:/tmp/"
+          # токен через stdin: не попадает в аргументы процесса
+          printf '%s' "$GHCR_TOKEN" | ssh "${ssh_opts[@]}" "$target" \
+            "docker login ${REGISTRY} -u '${GHCR_USER}' --password-stdin"
+          ssh "${ssh_opts[@]}" "$target" \
+            "IMAGE_PREFIX='${prefix}' bash /tmp/deploy.sh '${RELEASE}' /tmp/release.tgz"
