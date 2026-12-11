@@ -1,0 +1,373 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:  # CD запускает CI перед сборкой образов
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  AIRFLOW_VERSION: "3.4.0"
+  PYTHON_VERSION: "3.12"
+  # пароли ролей DWH только для одноразового Postgres в CI
+  ROLES_ARGS: >-
+    -v loader_password=loader -v transformer_password=transformer
+    -v bi_password=bi -v admin_password=adminapp -v dbname=dwh
+
+jobs:
+  lint:
+    name: Линтеры и проверки конфигурации
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # gitleaks смотрит всю историю
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install ruff==0.17.6 actionlint-py shellcheck-py -r admin/requirements.txt
+      - name: Ruff (загрузчик, админка, DAG, мок, Metabase, скрипты, смоук-тесты)
+        run: |
+          (cd ingestion && ruff check . && ruff format --check .)
+          (cd admin && ruff check . && ruff format --check .)
+          ruff check airflow mock_api metabase scripts tests
+          ruff format --check airflow mock_api metabase scripts tests
+      - name: config/pipeline.yaml по JSON Schema
+        working-directory: admin
+        env:
+          DJANGO_SECRET_KEY: ci
+          DWH_HOST: 127.0.0.1  # без БД: структура и ссылки внутри файла
+          DWH_PORT: "1"
+        run: python manage.py validate_config ../config/pipeline.yaml
+      - name: Миграции админки соответствуют моделям
+        working-directory: admin
+        env:
+          DJANGO_SECRET_KEY: ci
+        run: python manage.py makemigrations --check --dry-run
+      - name: actionlint + shellcheck
+        run: |
+          actionlint
+          shellcheck -S warning scripts/*.sh infra/backup/*.sh infra/*/init/*.sh \
+            admin/docker-entrypoint.sh tests/backup/*.sh
+      - name: Секреты не попали в репозиторий (gitleaks, вся история)
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          curl -fsSL -o /tmp/gitleaks.tgz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tgz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tgz -C /tmp gitleaks
+          /tmp/gitleaks git --no-banner --redact -v .
+      - name: docker compose config
+        run: |
+          python3 scripts/init_env.py
+          docker compose config -q
+          docker compose --profile mock --profile smoke config -q
+          PUBLIC_DOMAIN=example.org ACME_EMAIL=ops@example.org BACKUP_S3_BUCKET=ci \
+            docker compose --profile proxy config -q
+
+  ingestion:
+    name: Загрузчик — юнит- и интеграционные тесты
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: dwh_admin
+          POSTGRES_PASSWORD: admin
+          POSTGRES_DB: dwh
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dwh_admin -d dwh"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PGPASSWORD: admin
+      TEST_DWH_DSN: host=localhost dbname=dwh user=loader password=loader
+      TEST_DWH_ADMIN_DSN: host=localhost dbname=dwh user=dwh_admin password=admin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Роли и схемы DWH (тот же SQL, что в docker-compose)
+        run: psql -h localhost -U dwh_admin -d dwh -v ON_ERROR_STOP=1 $ROLES_ARGS -f infra/dwh/sql/roles_and_schemas.sql
+      - run: pip install -e "ingestion[dev]"
+      - name: Pytest (планировщик, заявки, идемпотентность на Postgres)
+        working-directory: ingestion
+        run: pytest -v
+
+  admin:
+    name: Админка — тесты Django на Postgres
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: dwh_admin
+          POSTGRES_PASSWORD: admin
+          POSTGRES_DB: dwh
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dwh_admin -d dwh"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DJANGO_DEBUG: "1"
+      DWH_HOST: localhost
+      DWH_DB: dwh
+      ADMIN_DB_USER: dwh_admin  # тестам нужен CREATEDB для тестовой БД
+      ADMIN_DB_PASSWORD: admin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install -r admin/requirements-dev.txt
+      - name: Pytest
+        working-directory: admin
+        run: pytest -v
+
+  dbt:
+    name: dbt — build на данных мок-API, скоринг по заданиям из админки
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: dwh_admin
+          POSTGRES_PASSWORD: admin
+          POSTGRES_DB: dwh
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dwh_admin -d dwh"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PGPASSWORD: admin
+      DWH_DSN: host=localhost dbname=dwh user=loader password=loader
+      ADZUNA_BASE_URL: http://localhost:8000/v1/api
+      ADZUNA_APP_ID: ci
+      ADZUNA_APP_KEY: ci
+      # разовая загрузка из CLI: широкая выборка для санитайз-зоны и дедупликации
+      ADZUNA_COUNTRIES: gb,de,nl,pl,fr,us
+      ADZUNA_WHAT: data
+      ADZUNA_MAX_PAGES_PER_COUNTRY: "200"
+      ADZUNA_MAX_REQUESTS_PER_RUN: "2000"
+      ADZUNA_MAX_DAYS_OLD_CAP: "60"
+      HTTP_MIN_INTERVAL_SECONDS: "0"
+      HTTP_BACKOFF_INITIAL_SECONDS: "0.2"
+      HTTP_BACKOFF_MAX_SECONDS: "1"
+      DBT_TARGET: ci
+      DWH_HOST: localhost
+      DBT_USER: transformer
+      DBT_PASSWORD: transformer
+      DBT_PROFILES_DIR: .
+      DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+      DJANGO_SECRET_KEY: ci
+      DWH_DB: dwh
+      ADMIN_DB_USER: admin_app
+      ADMIN_DB_PASSWORD: adminapp
+      ADMIN_PASSWORD: ci-admin-pass
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Роли и схемы DWH
+        run: psql -h localhost -U dwh_admin -d dwh -v ON_ERROR_STOP=1 $ROLES_ARGS -f infra/dwh/sql/roles_and_schemas.sql
+      - run: pip install -e ingestion -r airflow/requirements-dbt.txt -r admin/requirements.txt
+      - name: Схема control (миграции админки) + задания и модели скоринга из YAML
+        working-directory: admin
+        run: |
+          python manage.py migrate --noinput
+          python manage.py ensure_admin
+          python manage.py import_config --if-empty ../config/pipeline.yaml
+      - name: Мок API (10% запросов падают — проверка ретраев)
+        env:
+          MOCK_FAIL_RATE: "0.1"
+        run: |
+          nohup python mock_api/server.py > /tmp/mock.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
+      - name: Тик планировщика — задания из админки, которым пора (как задача plan + scrape в DAG)
+        run: |
+          vacancy-ingest plan
+          vacancy-ingest run
+      - name: Повторный тик — интервалы не прошли, запросов к API нет
+        run: |
+          vacancy-ingest plan | python3 -c "import json,sys; p=json.load(sys.stdin); assert not p['jobs'], p"
+      - name: Разовая загрузка 45 дней (6 стран)
+        run: |
+          vacancy-ingest load \
+            --start "$(date -u -d 'today -46 day' +%Y-%m-%dT00:00:00Z)" \
+            --end "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      - name: Идемпотентность — повторная загрузка периода не добавляет строк
+        run: |
+          count() { psql -h localhost -U dwh_admin -d dwh -tAc "select count(*) from raw.adzuna_job_versions"; }
+          before=$(count)
+          vacancy-ingest load \
+            --start "$(date -u -d 'today -7 day' +%Y-%m-%dT00:00:00Z)" \
+            --end "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          after=$(count)
+          echo "before=$before after=$after"
+          test "$before" = "$after"
+      - name: dbt build (staging → sanitized → marts)
+        working-directory: dbt
+        run: |
+          dbt parse
+          dbt source freshness
+          dbt build --selector staging_layer
+          dbt build --selector sanitized_layer
+          dbt build --selector marts_layer
+      - name: Смена поисковой фразы — в raw появляются ложные версии (другая подсветка <strong>)
+        run: |
+          vacancy-ingest load --what "data engineer" \
+            --start "$(date -u -d 'today -46 day' +%Y-%m-%dT00:00:00Z)" \
+            --end "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      - name: Инкремент fct_vacancies совпадает с полной пересборкой
+        working-directory: dbt
+        run: |
+          snap() {
+            psql -h localhost -U dwh_admin -d dwh -tAc "select md5(string_agg(
+              (to_jsonb(f) - 'dbt_updated_at')::text, '' order by vacancy_id))
+              from ci_marts.fct_vacancies f"
+          }
+          dbt build --selector sanitized_layer
+          dbt build --selector marts_layer
+          incremental=$(snap)
+          dbt build --full-refresh --select fct_vacancies
+          full=$(snap)
+          echo "incremental=$incremental full=$full"
+          test "$incremental" = "$full"
+      - name: Санитайз-зона и скоринг — ложные версии схлопнуты, брак в карантине, баллы посчитаны
+        run: |
+          q() { psql -h localhost -U dwh_admin -d dwh -tAc "$1"; }
+          raw=$(q "select count(*) from raw.adzuna_job_versions")
+          san=$(q "select count(*) from ci_sanitized.san_adzuna__job_versions")
+          rej=$(q "select count(*) from ci_sanitized.san_adzuna__job_versions_rejected")
+          dup=$(q "select count(*) from ci_marts.fct_vacancies where not is_canonical")
+          scored=$(q "select count(distinct search_profile_id) from ci_marts.fct_vacancy_scores")
+          echo "raw=$raw sanitized=$san rejected=$rej duplicates=$dup profiles_scored=$scored"
+          test "$raw" -gt "$((san + rej))"
+          test "$rej" -gt 0
+          test "$dup" -gt 0
+          test "$scored" -eq 3   # включённые задания из config/pipeline.yaml
+      - name: Метабейс-запросы работают под ролью BI
+        run: |
+          # в CI витрины в ci_marts; usage на marts выдаёт init-скрипт DWH
+          psql -h localhost -U dwh_admin -d dwh -c "grant usage on schema ci_marts to bi_reader"
+          for f in metabase/queries/*.sql; do
+            sed 's/marts\./ci_marts./g' "$f" | PGPASSWORD=bi psql -h localhost -U bi_reader -d dwh -v ON_ERROR_STOP=1 -q -o /dev/null
+          done
+      - name: Копии — набор, шифрованная выгрузка в S3 (moto), восстановление, отказы (в образе backup)
+        env:
+          AIRFLOW_DB_PASSWORD: ci-airflow
+          METABASE_DB_PASSWORD: ci-metabase
+        run: |
+          # служебные БД — тем же init-скриптом, что и в контейнере metadata-db
+          POSTGRES_USER=dwh_admin POSTGRES_DB=dwh PGHOST=localhost bash infra/metadata-db/init/00_init.sh
+          PGPASSWORD=$AIRFLOW_DB_PASSWORD psql -h localhost -U airflow -d airflow \
+            -c "create table dag_run (id int primary key)" -c "insert into dag_run values (1), (2)"
+          PGPASSWORD=$METABASE_DB_PASSWORD psql -h localhost -U metabase -d metabase \
+            -c "create table report_dashboard (id int primary key)" -c "insert into report_dashboard values (1)"
+          pip install "moto[server]"
+          nohup moto_server -H 127.0.0.1 -p 5055 > /tmp/moto.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf localhost:5055 > /dev/null && break; sleep 1; done
+          python3 -c "import boto3; boto3.client('s3', endpoint_url='http://127.0.0.1:5055', region_name='us-east-1', aws_access_key_id='ci', aws_secret_access_key='ci').create_bucket(Bucket='ci-backups')"
+          docker build -t vacancies-backup:ci infra/backup
+          docker run --rm --network host -v "$PWD:/w:ro" -w /w --entrypoint bash \
+            -e PGHOST=localhost -e PGPORT=5432 -e PGUSER=dwh_admin -e PGPASSWORD=admin \
+            -e AIRFLOW_DB_PASSWORD -e METABASE_DB_PASSWORD \
+            -e BACKUP_S3_BUCKET=ci-backups -e BACKUP_S3_PROVIDER=Other \
+            -e BACKUP_S3_ENDPOINT=http://127.0.0.1:5055 -e BACKUP_S3_REGION=us-east-1 \
+            -e BACKUP_S3_ACCESS_KEY_ID=ci -e BACKUP_S3_SECRET_ACCESS_KEY=ci \
+            -e BACKUP_ENCRYPTION_PASSWORD=ci-backup-key \
+            vacancies-backup:ci tests/backup/roundtrip.sh
+
+  airflow:
+    name: Airflow — целостность DAG, конфиги логирования
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Airflow + провайдеры под официальные constraints
+        run: >
+          pip install "apache-airflow==${AIRFLOW_VERSION}"
+          apache-airflow-providers-postgres apache-airflow-providers-standard
+          -e ingestion pytest
+          --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
+      - name: DAG integrity
+        env:
+          AIRFLOW_HOME: /tmp/airflow
+          AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+        run: pytest airflow/tests -v -W error::DeprecationWarning
+      - name: Конфиги логирования и HTTPS-прокси (официальные образы)
+        run: |
+          docker run --rm -v "$PWD/infra/logging:/cfg:ro" grafana/alloy:v1.20.1 validate /cfg/config.alloy
+          docker run --rm -v "$PWD/infra/logging:/cfg:ro" grafana/loki:3.7.11 -config.file=/cfg/loki.yaml -verify-config
+          python3 -c "import json; json.load(open('infra/logging/grafana/dashboards/pipeline-logs.json'))"
+          docker run --rm -e PUBLIC_DOMAIN=example.org -e ACME_EMAIL=ops@example.org \
+            -v "$PWD/infra/proxy:/etc/caddy:ro" caddy:2.11 \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+  e2e:
+    name: E2E — весь стек в Docker Compose, сценарий оператора через админку
+    runs-on: ubuntu-latest
+    needs: [lint, ingestion, admin, dbt, airflow]
+    timeout-minutes: 45
+    env:
+      ADZUNA_BASE_URL: http://mock-api:8000/v1/api
+      ADZUNA_APP_ID: mock
+      ADZUNA_APP_KEY: mock
+      HTTP_MIN_INTERVAL_SECONDS: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Секреты стека (.env со случайными паролями)
+        run: python3 scripts/init_env.py
+      - name: Сборка образов
+        run: docker compose --profile mock build
+      - name: Подъём стека (init-контейнеры с кодом 0, сервисы здоровы)
+        run: |
+          docker compose --profile mock up -d
+          scripts/wait-for-stack.sh 900
+      - name: Смоук-тесты
+        run: docker compose run --rm smoke -m smoke
+      - name: E2E — задание → «Запустить сейчас» → скоринг → скрыть → удалить
+        run: docker compose run --rm -e SMOKE_E2E=1 smoke -m e2e
+      - name: Отказоустойчивость — рестарт DWH и Airflow, стек поднимается сам
+        run: |
+          docker compose restart dwh airflow-scheduler airflow-apiserver
+          scripts/wait-for-stack.sh 600
+          docker compose run --rm smoke -m smoke
+      - name: Резервная копия с проверкой восстановления
+        run: docker compose exec -T -e BACKUP_ONCE=1 backup bash /scripts/backup.sh
+      - name: Изоляция — у backup нет интернета, у backup-offsite нет баз
+        run: |
+          if docker compose exec -T backup bash -c 'timeout 5 bash -c "</dev/tcp/1.1.1.1/443"'; then
+            echo "::error::контейнер backup (только сеть data) достучался до интернета"
+            exit 1
+          fi
+          docker compose exec -T backup pg_isready -h dwh -U dwh_admin
+          if docker compose exec -T backup-offsite bash -c 'timeout 5 bash -c "</dev/tcp/dwh/5432"'; then
+            echo "::error::контейнер backup-offsite (только сеть edge) достучался до DWH"
+            exit 1
+          fi
+      - name: Watchdog — все проверки зелёные изнутри сети (порог диска снят для раннера)
+        run: >
+          docker compose exec -T -e WATCHDOG_DISK_MIN_FREE_PCT=0 -e WATCHDOG_DISK_MIN_FREE_GB=0
+          watchdog python manage.py watchdog --once
+      - name: Состояние и логи при падении
+        if: failure()
+        run: |
+          docker compose --profile mock ps -a
+          docker compose --profile mock logs --tail=200
+      - name: Остановить стек
+        if: always()
+        run: docker compose --profile mock --profile smoke down -v
