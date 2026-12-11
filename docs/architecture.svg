@@ -1,0 +1,336 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1210" width="1200" height="1210" font-family="Inter, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-violet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4f46e5"/>
+    </marker>
+    <style>
+      .title { font-size: 22px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-size: 13px; fill: #475569; }
+      .h { font-size: 15px; font-weight: 700; fill: #0f172a; }
+      .t { font-size: 12.5px; fill: #334155; }
+      .s { font-size: 11.5px; fill: #64748b; }
+      .code { font-family: 'JetBrains Mono', Menlo, Consolas, monospace; font-size: 11.5px; fill: #1e293b; }
+      .lbl { font-size: 11px; fill: #475569; }
+      .lbl-b { font-size: 11px; fill: #1d4ed8; font-weight: 600; }
+      .lbl-i { font-size: 11px; fill: #4338ca; font-weight: 600; }
+      .badge { font-size: 12px; fill: #0f172a; }
+      .badge-h { font-size: 12px; font-weight: 700; fill: #0f172a; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="1210" fill="#ffffff"/>
+  <text x="30" y="40" class="title">Пайплайн вакансий — архитектура</text>
+  <text x="30" y="62" class="subtitle">Админка → Airflow (тик 15 мин) → Adzuna API → сырой JSON в Postgres → dbt (staging → sanitized → marts + скоринг) → Metabase. Docker Compose, CI/CD.</text>
+
+  <!-- Оператор (вне compose) -->
+  <rect x="14" y="120" width="178" height="116" rx="10" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.5"/>
+  <text x="26" y="145" class="h">Оператор</text>
+  <text x="26" y="166" class="s">что скрапить, как часто,</text>
+  <text x="26" y="182" class="s">как оценивать вакансии —</text>
+  <text x="26" y="198" class="s">всё в админке</text>
+  <text x="26" y="218" class="lbl">вход по HTTPS: Caddy,</text>
+  <text x="26" y="230" class="lbl">Let's Encrypt (профиль proxy)</text>
+
+  <!-- Вне сервера -->
+  <rect x="14" y="258" width="178" height="140" rx="10" fill="#ffffff" stroke="#15803d" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="26" y="282" class="h">Вне сервера</text>
+  <text x="26" y="303" class="t">S3</text>
+  <text x="50" y="303" class="s">— наборы копий,</text>
+  <text x="26" y="319" class="s">зашифрованы (rclone crypt)</text>
+  <text x="26" y="342" class="t">вебхук</text>
+  <text x="80" y="342" class="s">— алерты DAG</text>
+  <text x="26" y="358" class="s">и watchdog</text>
+  <text x="26" y="381" class="t">heartbeat</text>
+  <text x="98" y="381" class="s">— если сервер</text>
+  <text x="26" y="394" class="s">замолчал, тревога снаружи</text>
+  <path d="M192,168 L223,168" stroke="#4f46e5" stroke-width="2" fill="none" marker-end="url(#arrow-indigo)"/>
+
+  <!-- Источник (вне compose) -->
+  <rect x="14" y="420" width="178" height="150" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="26" y="446" class="h">Источник</text>
+  <text x="26" y="468" class="t">Adzuna Job Search API</text>
+  <text x="26" y="486" class="code">api.adzuna.com</text>
+  <text x="26" y="508" class="s">бесплатный ключ, 19 стран</text>
+  <text x="26" y="525" class="s">зарплаты и категории</text>
+  <text x="26" y="542" class="s">50 на стр., новые первыми</text>
+  <text x="26" y="559" class="s">квота ≈ 25/мин, 250/сутки</text>
+  <text x="26" y="592" class="lbl">фильтры задания: what,</text>
+  <text x="26" y="606" class="lbl">what_exclude, where, category</text>
+  <text x="26" y="632" class="lbl">агрегатор: одна вакансия</text>
+  <text x="26" y="646" class="lbl">приходит под разными id</text>
+
+  <!-- Граница compose -->
+  <rect x="205" y="82" width="980" height="866" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <text x="222" y="104" class="s" font-weight="700">docker compose · порты на 127.0.0.1, снаружи только HTTPS · сети data/logs без выхода наружу · no-new-privileges</text>
+
+  <!-- Админка -->
+  <rect x="225" y="118" width="280" height="206" rx="10" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.5"/>
+  <text x="240" y="143" class="h">Админка · Django 5.2 LTS</text>
+  <text x="240" y="161" class="s">:8081 · gunicorn · роль admin_app</text>
+  <text x="240" y="184" class="t">Поисковые задания: добавить,</text>
+  <text x="240" y="200" class="t">удалить, вкл/выкл, интервал в часах</text>
+  <text x="240" y="219" class="t">▶ Запустить сейчас (окно N часов)</text>
+  <text x="240" y="238" class="t">Модели скоринга и правила</text>
+  <text x="240" y="257" class="t">Вакансии с баллами: скрыть / вернуть</text>
+  <text x="240" y="276" class="t">Запуски, журнал загрузок, лимит API</text>
+  <text x="240" y="295" class="t">config/pipeline.yaml ⇄ импорт/экспорт</text>
+  <text x="240" y="314" class="s">работает и без Airflow: заявки копятся</text>
+
+  <!-- Админка → Airflow -->
+  <line x1="365" y1="324" x2="365" y2="370" stroke="#4f46e5" stroke-width="2" marker-end="url(#arrow-indigo)"/>
+  <text x="374" y="342" class="lbl-i">заявка → REST API</text>
+  <text x="374" y="356" class="lbl-i">(outbox: сначала в БД)</text>
+
+  <!-- Airflow -->
+  <rect x="225" y="372" width="280" height="420" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="240" y="393" class="h">Airflow 3.4 · тик 15 мин</text>
+  <rect x="240" y="402" width="250" height="44" rx="8" fill="#ffffff" stroke="#0284c7"/>
+  <text x="252" y="421" class="code" font-weight="700">plan</text>
+  <text x="290" y="421" class="s">кому пора по интервалу +</text>
+  <text x="252" y="437" class="s">заявки · окно от водяного знака · лимит</text>
+
+  <rect x="244" y="460" width="250" height="48" rx="8" fill="none" stroke="#0284c7" stroke-dasharray="3 3"/>
+  <rect x="240" y="456" width="250" height="48" rx="8" fill="#ffffff" stroke="#0284c7"/>
+  <text x="252" y="475" class="code" font-weight="700">scrape_profile × N заданий</text>
+  <text x="252" y="492" class="lbl">по очереди · ON CONFLICT DO NOTHING</text>
+
+  <rect x="240" y="516" width="250" height="38" rx="8" fill="#ffffff" stroke="#0284c7"/>
+  <text x="252" y="539" class="code" font-weight="700">dbt staging</text>
+  <text x="352" y="539" class="s">all_done: на том,</text>
+  <rect x="240" y="562" width="250" height="38" rx="8" fill="#ffffff" stroke="#0284c7"/>
+  <text x="252" y="585" class="code" font-weight="700">dbt sanitized</text>
+  <text x="352" y="585" class="s">что загрузилось</text>
+  <rect x="240" y="608" width="250" height="38" rx="8" fill="#ffffff" stroke="#0284c7"/>
+  <text x="252" y="631" class="code" font-weight="700">dbt marts + скоринг</text>
+  <rect x="240" y="654" width="250" height="44" rx="8" fill="#ffffff" stroke="#0284c7"/>
+  <text x="252" y="673" class="code" font-weight="700">finalize</text>
+  <text x="252" y="689" class="s">итог заявок в админку · алерт при сбое</text>
+
+  <line x1="365" y1="446" x2="365" y2="454" stroke="#0284c7" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="365" y1="508" x2="365" y2="514" stroke="#0284c7" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="365" y1="554" x2="365" y2="560" stroke="#0284c7" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="365" y1="600" x2="365" y2="606" stroke="#0284c7" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="365" y1="646" x2="365" y2="652" stroke="#0284c7" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="240" y="718" class="s">DAG vacancies_pipeline · LocalExecutor</text>
+  <text x="240" y="735" class="s">HTTP ×5, задачи ×3 · 4xx — сразу ошибка</text>
+  <text x="240" y="752" class="s">max_active_runs = 1 · dbt в отдельном venv</text>
+  <text x="240" y="769" class="s">делать нечего — прогон за секунды</text>
+
+  <!-- Мок API -->
+  <rect x="225" y="806" width="280" height="56" rx="10" fill="#ffffff" stroke="#64748b" stroke-dasharray="5 4"/>
+  <text x="240" y="828" class="h">Мок Adzuna · профиль mock</text>
+  <text x="240" y="848" class="s">кросс-посты, подсветка, брак, сбои 503/429</text>
+  <line x1="300" y1="806" x2="300" y2="794" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+
+  <!-- Источник → scrape -->
+  <path d="M192,480 L238,480" stroke="#d97706" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+
+  <!-- DWH -->
+  <rect x="600" y="118" width="320" height="690" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+  <text x="616" y="143" class="h">DWH · PostgreSQL 17</text>
+  <text x="616" y="161" class="s">роли: loader · transformer · bi_reader · admin_app</text>
+
+  <rect x="616" y="174" width="288" height="96" rx="8" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.5"/>
+  <text x="628" y="193" class="t" font-weight="700">control · админка (миграции Django)</text>
+  <text x="628" y="211" class="code">search_profiles</text>
+  <text x="742" y="211" class="s">· interval_hours</text>
+  <text x="628" y="228" class="code">scoring_models · scoring_rules</text>
+  <text x="628" y="245" class="code">run_requests</text>
+  <text x="724" y="245" class="s">— заявки (outbox)</text>
+  <text x="628" y="262" class="code">hidden_vacancies · pipeline_settings</text>
+
+  <rect x="616" y="284" width="288" height="92" rx="8" fill="#ffffff" stroke="#059669"/>
+  <text x="628" y="303" class="t" font-weight="700">raw · пишет только loader</text>
+  <text x="628" y="321" class="code">adzuna_job_versions</text>
+  <text x="772" y="321" class="s">JSONB, PK по</text>
+  <text x="628" y="337" class="s">(страна, id, хэш) — без adref и __CLASS__</text>
+  <text x="628" y="354" class="code">search_hits</text>
+  <text x="712" y="354" class="s">— задание → вакансия</text>
+  <text x="628" y="370" class="code">load_runs</text>
+  <text x="700" y="370" class="s">— журнал, водяные знаки</text>
+
+  <rect x="616" y="390" width="288" height="44" rx="8" fill="#ffffff" stroke="#059669"/>
+  <text x="628" y="409" class="t" font-weight="700">staging · views <tspan font-weight="400" fill="#64748b" font-size="11.5">· разбор JSON, 1:1 с raw</tspan></text>
+  <text x="628" y="426" class="code">stg_adzuna__* · stg_control__*</text>
+
+  <rect x="616" y="448" width="288" height="104" rx="8" fill="#fffbeb" stroke="#b45309" stroke-width="1.5"/>
+  <text x="628" y="467" class="t" font-weight="700">sanitized · санитайз-зона</text>
+  <text x="628" y="485" class="s">проверки → карантин (причина + JSON)</text>
+  <text x="628" y="502" class="s">нормализация: HTML, юрформы, (m/w/d), URL</text>
+  <text x="628" y="519" class="s">ложные версии схлопнуты по content_hash</text>
+  <text x="628" y="536" class="s">кросс-посты → группы, каноническая</text>
+
+  <rect x="616" y="566" width="288" height="48" rx="8" fill="#ffffff" stroke="#059669"/>
+  <text x="628" y="585" class="t" font-weight="700">intermediate <tspan font-weight="400" fill="#64748b" font-size="11.5">· роли, уровни, валюты</tspan></text>
+  <text x="628" y="603" class="code">int_scoring__candidates</text>
+
+  <rect x="616" y="628" width="288" height="164" rx="8" fill="#ffffff" stroke="#059669"/>
+  <text x="628" y="648" class="t" font-weight="700">marts · tables, grant bi_reader</text>
+  <text x="628" y="667" class="code" font-weight="700">fct_vacancy_scores</text>
+  <text x="768" y="667" class="s">— скоринг</text>
+  <text x="628" y="683" class="s">правила + зарплата + свежесть, объяснение</text>
+  <text x="628" y="702" class="code">fct_vacancies</text>
+  <text x="724" y="702" class="s">(incremental, дубли)</text>
+  <text x="628" y="719" class="code">fct_vacancy_salary_changes</text>
+  <text x="628" y="736" class="code">dim_employers · dim_regions</text>
+  <text x="628" y="753" class="code">mart_vacancies_daily · salary_by_role</text>
+  <text x="628" y="770" class="code">mart_pipeline_health</text>
+  <text x="628" y="786" class="s">считаются только канонические вакансии</text>
+
+  <line x1="760" y1="376" x2="760" y2="388" stroke="#059669" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="760" y1="434" x2="760" y2="446" stroke="#059669" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="760" y1="552" x2="760" y2="564" stroke="#059669" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="760" y1="614" x2="760" y2="626" stroke="#059669" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Админка → control -->
+  <path d="M505,205 L614,205" stroke="#4f46e5" stroke-width="2" fill="none" marker-end="url(#arrow-indigo)"/>
+  <text x="514" y="184" class="lbl-i">задания,</text>
+  <text x="514" y="198" class="lbl-i">модели</text>
+  <!-- plan → control -->
+  <path d="M490,424 C550,424 560,250 614,250" stroke="#4f46e5" stroke-width="1.5" fill="none" stroke-dasharray="4 3" marker-end="url(#arrow-indigo)"/>
+  <text x="520" y="300" class="lbl-i">кому пора,</text>
+  <text x="520" y="314" class="lbl-i">заявки</text>
+  <!-- scrape → raw -->
+  <path d="M494,480 C560,480 560,330 614,330" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#arrow-blue)"/>
+  <!-- dbt tasks → layers -->
+  <path d="M490,535 L614,412" stroke="#2563eb" stroke-width="1.5" fill="none" stroke-dasharray="4 3" marker-end="url(#arrow-blue)"/>
+  <path d="M490,581 L614,500" stroke="#2563eb" stroke-width="1.5" fill="none" stroke-dasharray="4 3" marker-end="url(#arrow-blue)"/>
+  <path d="M490,627 L614,680" stroke="#2563eb" stroke-width="1.5" fill="none" stroke-dasharray="4 3" marker-end="url(#arrow-blue)"/>
+  <text x="520" y="664" class="lbl-b">dbt build</text>
+
+  <!-- Служебный Postgres -->
+  <rect x="965" y="118" width="200" height="104" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="1.5"/>
+  <text x="980" y="143" class="h">metadata-db</text>
+  <text x="980" y="163" class="t">PostgreSQL 17</text>
+  <text x="980" y="183" class="s">БД airflow — метаданные</text>
+  <text x="980" y="200" class="s">БД metabase — app DB</text>
+  <text x="980" y="216" class="s">отдельно от DWH</text>
+
+  <!-- Metabase -->
+  <rect x="965" y="252" width="200" height="178" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="980" y="277" class="h">Metabase 0.64 LTS</text>
+  <text x="980" y="299" class="t">«Рынок data-вакансий»</text>
+  <text x="980" y="317" class="t">«Скоринг вакансий»</text>
+  <text x="980" y="335" class="t">«Здоровье пайплайна»</text>
+  <text x="980" y="359" class="s">metabase-init: подключение</text>
+  <text x="980" y="376" class="s">и 20 вопросов через REST API</text>
+  <text x="980" y="400" class="s">видит только схему marts</text>
+  <text x="980" y="417" class="s">(роль bi_reader)</text>
+  <line x1="1065" y1="252" x2="1065" y2="224" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <path d="M904,670 C945,670 935,400 963,400" stroke="#7c3aed" stroke-width="2" fill="none" marker-end="url(#arrow-violet)"/>
+
+  <!-- Backup -->
+  <rect x="965" y="470" width="200" height="140" rx="10" fill="#f0fdf4" stroke="#15803d" stroke-width="1.5"/>
+  <text x="980" y="495" class="h">backup → S3</text>
+  <text x="980" y="515" class="t">DWH + Airflow + Metabase</text>
+  <text x="980" y="533" class="s">раз в сутки, каждая копия</text>
+  <text x="980" y="550" class="s">проверена восстановлением</text>
+  <text x="980" y="567" class="s">backup-offsite: шифрует, в S3</text>
+  <text x="980" y="587" class="s">make restore-all [FROM_S3=1]</text>
+  <text x="980" y="604" class="s">учение на новый сервер — ок</text>
+  <path d="M965,540 L922,540" stroke="#15803d" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+
+  <!-- Smoke -->
+  <rect x="965" y="640" width="200" height="110" rx="10" fill="#ffffff" stroke="#64748b" stroke-dasharray="5 4"/>
+  <text x="980" y="663" class="h">watchdog · smoke</text>
+  <text x="980" y="683" class="s">watchdog: каждую минуту</text>
+  <text x="980" y="699" class="s">сервисы, диск, копии → вебхук</text>
+  <text x="980" y="717" class="s">smoke: здоровье, страницы;</text>
+  <text x="980" y="733" class="s">e2e: задание → запуск → баллы</text>
+
+  <!-- Логирование -->
+  <rect x="515" y="822" width="650" height="114" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
+  <text x="530" y="843" class="h">Логирование</text>
+  <text x="640" y="843" class="s">на томах, переживает пересоздание · 30 дней</text>
+
+  <rect x="520" y="852" width="150" height="74" rx="8" fill="#ffffff" stroke="#ea580c"/>
+  <text x="530" y="870" class="t" font-weight="700">Источники</text>
+  <text x="530" y="887" class="s">stdout: json-file 5×10 МБ</text>
+  <text x="530" y="903" class="s">задачи → airflow-logs</text>
+  <text x="530" y="919" class="s">dbt → dbt-artifacts</text>
+
+  <rect x="688" y="852" width="146" height="74" rx="8" fill="#ffffff" stroke="#ea580c"/>
+  <text x="698" y="870" class="t" font-weight="700">Alloy 1.20</text>
+  <text x="698" y="887" class="s">Docker API + файлы</text>
+  <text x="698" y="903" class="s">метки dag_id, task_id</text>
+  <text x="698" y="919" class="s">позиции: alloy-data</text>
+
+  <rect x="852" y="852" width="140" height="74" rx="8" fill="#ffffff" stroke="#ea580c"/>
+  <text x="862" y="870" class="t" font-weight="700">Loki 3.7</text>
+  <text x="862" y="887" class="s">30 дней, WAL</text>
+  <text x="862" y="903" class="s">том loki-data</text>
+
+  <rect x="1010" y="852" width="146" height="74" rx="8" fill="#ffffff" stroke="#ea580c"/>
+  <text x="1020" y="870" class="t" font-weight="700">Grafana :3001</text>
+  <text x="1020" y="887" class="s">«Логи пайплайна»</text>
+  <text x="1020" y="903" class="s">LogQL по задачам</text>
+
+  <line x1="670" y1="889" x2="686" y2="889" stroke="#ea580c" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="834" y1="889" x2="850" y2="889" stroke="#ea580c" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="992" y1="889" x2="1008" y2="889" stroke="#ea580c" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- CI/CD -->
+  <rect x="14" y="962" width="1171" height="120" rx="12" fill="#f1f5f9" stroke="#334155" stroke-width="1.5"/>
+  <text x="30" y="986" class="h">CI/CD · GitHub Actions</text>
+  <text x="210" y="986" class="s">CI на push/PR, CD на тег vX.Y.Z; окружение production с подтверждением</text>
+
+  <rect x="30" y="998" width="372" height="72" rx="8" fill="#ffffff" stroke="#334155"/>
+  <text x="42" y="1016" class="t" font-weight="700">CI: 6 джоб</text>
+  <text x="42" y="1033" class="s">lint (ruff, схема YAML, actionlint, shellcheck, gitleaks)</text>
+  <text x="42" y="1049" class="s">ingestion · admin · dbt на моке + копии → S3 · DAG</text>
+  <text x="42" y="1065" class="s">e2e в Compose: смоук, рестарты, бэкап, watchdog</text>
+
+  <rect x="430" y="998" width="200" height="72" rx="8" fill="#ffffff" stroke="#334155"/>
+  <text x="442" y="1016" class="t" font-weight="700">Образы → GHCR</text>
+  <text x="442" y="1033" class="s">airflow, admin, backup</text>
+  <text x="442" y="1049" class="s">теги :vX.Y.Z и :sha</text>
+  <text x="442" y="1065" class="s">кэш сборки gha</text>
+
+  <rect x="658" y="998" width="250" height="72" rx="8" fill="#ffffff" stroke="#334155"/>
+  <text x="670" y="1016" class="t" font-weight="700">Деплой (deploy.sh по SSH)</text>
+  <text x="670" y="1033" class="s">бэкап → releases/vX.Y.Z → pull</text>
+  <text x="670" y="1049" class="s">по тегу → up → ждать здоровья</text>
+  <text x="670" y="1065" class="s">и init-контейнеров → смоук</text>
+
+  <rect x="936" y="998" width="232" height="72" rx="8" fill="#fef2f2" stroke="#b91c1c"/>
+  <text x="948" y="1016" class="t" font-weight="700">Сбой → автооткат</text>
+  <text x="948" y="1033" class="s">предыдущий релиз и его образы,</text>
+  <text x="948" y="1049" class="s">тома общие — данные на месте;</text>
+  <text x="948" y="1065" class="s">иначе current → новый релиз</text>
+
+  <line x1="402" y1="1034" x2="428" y2="1034" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="630" y1="1034" x2="656" y2="1034" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="908" y1="1034" x2="934" y2="1034" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Гарантии -->
+  <rect x="14" y="1100" width="380" height="96" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="28" y="1120" class="badge-h">Идемпотентность и дедупликация</text>
+  <text x="28" y="1138" class="badge">окна считаются один раз в plan · PK по хэшу</text>
+  <text x="28" y="1155" class="badge">заявки забираются атомарно, не дважды</text>
+  <text x="28" y="1172" class="badge">ложные версии и кросс-посты — в sanitized</text>
+  <text x="28" y="1189" class="s">повтор тика или ретрай = тот же результат</text>
+
+  <rect x="410" y="1100" width="380" height="96" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="424" y="1120" class="badge-h">Отказоустойчивость</text>
+  <text x="424" y="1138" class="badge">outbox заявок · задания изолированы</text>
+  <text x="424" y="1155" class="badge">водяной знак → догрузка после простоя</text>
+  <text x="424" y="1172" class="badge">копии в S3 с проверкой · watchdog</text>
+  <text x="424" y="1189" class="s">ретраи: HTTP ×5, задачи ×3, переподключение к БД</text>
+
+  <rect x="806" y="1100" width="379" height="96" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="820" y="1120" class="badge-h">Тесты</text>
+  <text x="820" y="1138" class="badge">dbt: 164 data + 8 unit, контракты</text>
+  <text x="820" y="1155" class="badge">pytest: загрузчик 65 · админка 80 · DAG 10</text>
+  <text x="820" y="1172" class="badge">смоук 7 + e2e через админку</text>
+  <text x="820" y="1189" class="s">карантин, сверки, freshness, YAML-схема</text>
+</svg>
