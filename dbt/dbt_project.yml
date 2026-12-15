@@ -1,0 +1,50 @@
+name: vacancies
+version: "1.0.0"
+profile: vacancies
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+clean-targets: ["target", "dbt_packages", "logs"]
+
+flags:
+  send_anonymous_usage_stats: false
+
+vars:
+  source_timezone: "UTC"  # для дат без смещения
+  active_window_days: 30  # «актуальные» — за N дней до последней даты в данных
+  incremental_lookback_hours: 3  # нахлёст инкремента на поздно закоммиченные пачки
+  # Кросс-посты: разрыв между соседними публикациями не больше N дней
+  # (замер точности и полноты — docs/architecture.md, раздел 11)
+  dedup_window_days: 7
+  max_future_skew_hours: 24  # публикация позже загрузки больше чем на N часов — карантин
+
+models:
+  vacancies:
+    +persist_docs:
+      relation: true
+      columns: true
+    staging:
+      +schema: staging
+      +materialized: view
+    sanitized:
+      +schema: sanitized
+      +materialized: table
+    intermediate:
+      +schema: intermediate
+      +materialized: view
+    marts:
+      +schema: marts
+      +materialized: table
+      +grants:
+        select: ["bi_reader"]
+
+seeds:
+  vacancies:
+    +schema: staging
+
+data_tests:
+  vacancies:
+    +store_failures: true
+    +schema: audit

@@ -1,0 +1,68 @@
+models:
+  - name: stg_adzuna__job_versions
+    description: >
+      Типизированные версии вакансий из raw, 1:1 с источником. Значения «как пришли»:
+      бизнес-правила, проверки и дедупликация — в санитайз-зоне (sanitized).
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [vacancy_id, payload_hash]
+    columns:
+      - name: vacancy_id
+        description: Ключ вакансии — код страны + id Adzuna (gb-4123456789)
+        data_tests: [not_null]
+      - name: payload_hash
+        description: sha256 канонического JSON версии (без служебных и трекинговых полей)
+        data_tests: [not_null]
+      - name: loaded_at
+        description: Когда версия впервые попала в DWH
+        data_tests: [not_null]
+      - name: title_raw
+        description: Название как пришло — может содержать HTML-подсветку поисковых слов
+      - name: published_at
+        description: created из API, разобранный в timestamptz (NULL, если не разбирается)
+      - name: adref
+        description: Трекинговый токен Adzuna — не участвует ни в хэшах, ни в аналитике
+
+  - name: stg_adzuna__load_runs
+    description: Журнал загрузок с длительностью
+    columns:
+      - name: load_id
+        data_tests: [unique, not_null]
+      - name: requests
+        description: HTTP-запросы к API за попытку (включая ретраи) — контроль квоты
+        data_tests: [non_negative]
+
+unit_tests:
+  - name: stg_job_versions_parses_json
+    description: >
+      JSON разбирается по путям: регион и населённый пункт из location.area, флаг оценки
+      Adzuna из строки или числа, created с разными смещениями, мусор → NULL, пробелы
+      обрезаются, а HTML в названии остаётся как есть (это работа санитайз-зоны).
+    model: stg_adzuna__job_versions
+    given:
+      - input: source('adzuna', 'job_versions')
+        rows:
+          - country_code: gb
+            job_id: "101"
+            payload_hash: h1
+            load_id: 1
+            loaded_at: "2026-11-12 00:00:00+00"
+            payload: '{"title": "  <strong>Data</strong> Engineer  ", "salary_min": 60000, "salary_is_predicted": "1", "created": "2026-11-10T08:30:00Z", "location": {"area": ["UK", "London", "Camden"]}, "adref": "tok"}'
+          - country_code: de
+            job_id: "202"
+            payload_hash: h2
+            load_id: 1
+            loaded_at: "2026-11-12 00:00:00+00"
+            payload: '{"title": "", "salary_min": "n/a", "salary_is_predicted": 0, "created": "2026-11-10T08:30:00+0200", "location": {"area": ["Deutschland"]}}'
+          - country_code: nl
+            job_id: "303"
+            payload_hash: h3
+            load_id: 1
+            loaded_at: "2026-11-12 00:00:00+00"
+            payload: '{"title": "BI Developer", "created": "yesterday"}'
+    expect:
+      rows:
+        - {vacancy_id: gb-101, title_raw: "<strong>Data</strong> Engineer", region_name: London, locality_name: Camden, salary_min: 60000, salary_is_predicted: true, published_at: "2026-11-10 08:30:00+00", created_raw: "2026-11-10T08:30:00Z", adref: tok}
+        - {vacancy_id: de-202, title_raw: null, region_name: null, locality_name: Deutschland, salary_min: null, salary_is_predicted: false, published_at: "2026-11-10 06:30:00+00", created_raw: "2026-11-10T08:30:00+0200", adref: null}
+        - {vacancy_id: nl-303, title_raw: BI Developer, region_name: null, locality_name: null, salary_min: null, salary_is_predicted: false, published_at: null, created_raw: yesterday, adref: null}

@@ -1,0 +1,13 @@
+<div class="module" id="pipeline-status" style="margin-bottom:20px">
+  <h2>Состояние пайплайна</h2>
+  <table style="width:100%">
+    <tr>
+      <th>Планировщик</th>
+      <td>{% if s.scheduler_enabled %}<span style="color:#2e7d32">● включён</span> — проверка заданий каждые {{ s.tick_minutes }} мин{% else %}<span style="color:#c62828">● выключен</span> — работают только запуски вручную{% endif %}</td>
+    </tr>
+    <tr><th>Поисковые задания</th><td>{{ s.profiles_enabled }} включено из {{ s.profiles_total }}</td></tr>
+    <tr><th>Запросы к API за 24 ч</th><td>{{ s.api_requests_24h }} из {{ s.daily_request_budget }}</td></tr>
+    <tr><th>Запуски в работе</th><td>{{ s.requests_active }}{% if s.requests_failed_24h %} · <a href="{% url 'admin:control_runrequest_changelist' %}?status__exact=failed">с ошибкой за 24 ч: {{ s.requests_failed_24h }}</a>{% endif %}</td></tr>
+    <tr><th>Последняя успешная загрузка</th><td>{% if s.last_success_at %}{{ s.last_success_at|date:"d.m.Y H:i" }}{% else %}ещё не было{% endif %}{% if s.loads_failed_24h %} · <a href="{% url 'admin:control_loadrun_changelist' %}?status__exact=failed">упавших за 24 ч: {{ s.loads_failed_24h }}</a>{% endif %}</td></tr>
+  </table>
+</div>

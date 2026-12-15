@@ -1,0 +1,54 @@
+exposures:
+  - name: metabase_vacancies_dashboard
+    label: "Metabase: Рынок data-вакансий"
+    type: dashboard
+    maturity: medium
+    url: http://localhost:3000
+    description: >
+      Дашборд создаётся скриптом metabase/provision.py: динамика публикаций по странам,
+      зарплаты по ролям и уровням, топ работодателей и регионов, изменения зарплат.
+    depends_on:
+      - ref('mart_vacancies_daily')
+      - ref('mart_salary_by_role')
+      - ref('fct_vacancy_salary_changes')
+      - ref('dim_employers')
+      - ref('dim_regions')
+    owner:
+      name: Data team
+      email: data@example.com
+
+  - name: metabase_scoring_dashboard
+    label: "Metabase: Скоринг вакансий"
+    type: dashboard
+    maturity: medium
+    url: http://localhost:3000
+    depends_on:
+      - ref('fct_vacancy_scores')
+    owner:
+      name: Data team
+      email: data@example.com
+
+  - name: admin_scored_vacancies
+    label: "Админка: вакансии по скорингу"
+    type: application
+    maturity: high
+    url: http://localhost:8081/admin/control/scoredvacancy/
+    description: >
+      Django-админка читает витрину как unmanaged-модель (admin/control/models.py,
+      ScoredVacancy): колонки зафиксированы контрактом модели.
+    depends_on:
+      - ref('fct_vacancy_scores')
+    owner:
+      name: Data team
+      email: data@example.com
+
+  - name: metabase_pipeline_health_dashboard
+    label: "Metabase: Здоровье пайплайна"
+    type: dashboard
+    maturity: medium
+    url: http://localhost:3000
+    depends_on:
+      - ref('mart_pipeline_health')
+    owner:
+      name: Data team
+      email: data@example.com

@@ -1,0 +1,54 @@
+models:
+  - name: stg_control__search_profiles
+    description: Поисковые задания из админки (включённые и выключенные)
+    columns:
+      - name: search_profile_id
+        data_tests: [unique, not_null]
+      - name: interval_hours
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "interval_hours between 1 and 168"
+  - name: stg_control__scoring_models
+    description: Модели скоринга из админки
+    columns:
+      - name: scoring_model_id
+        data_tests: [unique, not_null]
+      - name: freshness_half_life_days
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "freshness_half_life_days > 0"
+    # «по умолчанию» не больше одной — частичный уникальный индекс в БД (миграция Django)
+  - name: stg_control__scoring_rules
+    description: Включённые правила скоринга
+    columns:
+      - name: rule_id
+        data_tests: [unique, not_null]
+  - name: stg_control__hidden_vacancies
+    description: Скрытые оператором вакансии
+    columns:
+      - name: vacancy_id
+        data_tests: [unique, not_null]
+  - name: stg_adzuna__search_hits
+    description: Вакансии, найденные поисковыми заданиями
+    columns:
+      - name: vacancy_id
+        data_tests: [not_null]
+
+unit_tests:
+  - name: scoring_rule_labels_are_short_and_exact
+    description: Подпись правила по-русски, баллы без лишних нулей и без округления (5.5, а не 6)
+    model: stg_control__scoring_rules
+    given:
+      - input: source('control', 'scoring_rules')
+        rows:
+          - {id: 1, scoring_model_id: 1, field: role_family, match_type: equals, value: " Data Engineer ", points: 25.00, position: 1, enabled: true}
+          - {id: 2, scoring_model_id: 1, field: description, match_type: contains, value: airflow, points: 5.50, position: 2, enabled: true}
+          - {id: 3, scoring_model_id: 1, field: title, match_type: regex, value: '\m(junior|intern)\M', points: -20.00, position: 3, enabled: true}
+          - {id: 4, scoring_model_id: 1, field: title, match_type: contains, value: off, points: 1, position: 4, enabled: false}
+    expect:
+      rows:
+        - {rule_id: 1, rule_value: Data Engineer, rule_label: "роль = Data Engineer +25"}
+        - {rule_id: 2, rule_value: airflow, rule_label: "описание содержит airflow +5.5"}
+        - {rule_id: 3, rule_value: '\m(junior|intern)\M', rule_label: 'название ~ \m(junior|intern)\M -20'}

@@ -1,0 +1,16 @@
+{% extends "admin/change_form.html" %}
+{% block object-tools %}
+{{ block.super }}
+{% if original.pk and has_change_permission %}
+<div class="module" style="padding:10px 14px;margin-bottom:16px">
+  <form method="post" action="{% url 'admin:control_searchprofile_run' original.pk %}" id="run-now-form"
+        style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    {% csrf_token %}
+    <strong>Запустить сейчас</strong>
+    <label for="lookback_hours">окно, часов (пусто — с конца прошлой загрузки):</label>
+    <input type="number" min="1" max="720" name="lookback_hours" id="lookback_hours" placeholder="авто" style="width:80px">
+    <input type="submit" class="default" value="▶ Запустить сейчас" style="margin:0">
+  </form>
+</div>
+{% endif %}
+{% endblock %}

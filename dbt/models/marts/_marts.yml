@@ -1,0 +1,239 @@
+models:
+  # core
+  - name: fct_vacancies
+    description: >
+      Актуальное состояние каждой вакансии с её группой дублей. Инкрементальная
+      (delete+insert по vacancy_id), контракт схемы зафиксирован — изменение типов/состава
+      колонок ломает сборку, а не дашборды. Зарплаты годовые, в валюте страны (currency_code).
+      Дубли не удаляются, а помечаются: в витринах считаются только is_canonical.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - has_rows
+      - expression_is_true:
+          arguments:
+            expression: "salary_from <= salary_to"
+          config:
+            where: "salary_from is not null and salary_to is not null"
+      - expression_is_true:
+          arguments:
+            expression: "not is_salary_reliable or (has_salary and not is_salary_predicted and not is_salary_outlier)"
+    columns:
+      - name: vacancy_id
+        data_type: text
+        description: Код страны + id Adzuna
+        constraints:
+          - type: not_null
+        data_tests: [unique, not_null]
+      - name: job_id
+        data_type: text
+      - name: country_code
+        data_type: text
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('adzuna_countries')
+                field: country_code
+      - name: employer_key
+        data_type: text
+        description: FK → dim_employers
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_employers')
+                field: employer_key
+      - name: region_key
+        data_type: text
+        description: FK → dim_regions
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_regions')
+                field: region_key
+      - name: job_title
+        data_type: text
+      - name: role_family
+        data_type: text
+        description: Семейство роли по сиду role_families (Data Engineer, Data Analyst, …)
+        data_tests: [not_null]
+      - name: seniority
+        data_type: text
+        description: Уровень по маркерам в названии (Junior / Senior / Lead+ …)
+      - name: category_tag
+        data_type: text
+      - name: category_label
+        data_type: text
+      - name: contract_type
+        data_type: text
+      - name: contract_time
+        data_type: text
+      - name: salary_from
+        data_type: numeric(14, 2)
+        data_tests: [non_negative]
+      - name: salary_to
+        data_type: numeric(14, 2)
+        data_tests: [non_negative]
+      - name: salary_mid
+        data_type: numeric(14, 2)
+      - name: currency_code
+        data_type: text
+        data_tests: [not_null]
+      - name: has_salary
+        data_type: boolean
+        data_tests: [not_null]
+      - name: is_salary_predicted
+        data_type: boolean
+        description: Зарплата — оценка Adzuna, а не цифра работодателя
+        data_tests: [not_null]
+      - name: is_salary_outlier
+        data_type: boolean
+        data_tests: [not_null]
+      - name: is_salary_reliable
+        data_type: boolean
+        description: Зарплата из объявления, не выброс — только она идёт в статистику
+        data_tests: [not_null]
+      - name: published_at
+        data_type: timestamptz
+        data_tests:
+          - not_in_future:
+              arguments:
+                tolerance: "1 day"
+      - name: published_date
+        data_type: date
+      - name: vacancy_url
+        data_type: text
+        description: Адрес объявления без трекинговых параметров, только http(s)
+      - name: dedup_key
+        data_type: text
+        description: >
+          Ключ поиска дублей (страна, работодатель, название, место, занятость);
+          у вакансии без работодателя ключ уникален
+        data_tests: [not_null]
+      - name: duplicate_group_id
+        data_type: text
+        description: Группа дублей — одна вакансия, пришедшая под разными id
+        data_tests:
+          - not_null
+          - unique:
+              config:
+                where: "is_canonical"
+      - name: canonical_vacancy_id
+        data_type: text
+        description: Самая ранняя публикация группы
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('fct_vacancies')
+                field: vacancy_id
+      - name: is_canonical
+        data_type: boolean
+        description: Только канонические вакансии считаются в витринах и дашбордах
+        data_tests: [not_null]
+      - name: duplicates_in_group
+        data_type: integer
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "duplicates_in_group >= 1"
+      - name: versions_count
+        data_type: integer
+        description: Сколько содержательных версий вакансии (без ложных) видел пайплайн
+        data_tests:
+          - not_null
+          - expression_is_true:
+              arguments:
+                expression: "versions_count >= 1"
+      - name: first_loaded_at
+        data_type: timestamptz
+      - name: last_loaded_at
+        data_type: timestamptz
+        description: Водяной знак инкремента
+        data_tests: [not_null]
+      - name: dbt_updated_at
+        data_type: timestamptz
+
+  - name: dim_employers
+    description: Работодатели (ключ — страна + нормализованное название) с агрегатами
+    columns:
+      - name: employer_key
+        data_tests: [unique, not_null]
+      - name: employer_name
+        data_tests: [not_null]
+      - name: vacancies_total
+        data_tests:
+          - not_null
+          - expression_is_true:
+              arguments:
+                expression: "vacancies_total >= vacancies_with_salary"
+
+  - name: dim_regions
+    description: Регионы (второй уровень location.area) с агрегатами
+    columns:
+      - name: region_key
+        data_tests: [unique, not_null]
+      - name: region_name
+        data_tests: [not_null]
+
+  - name: fct_vacancy_salary_changes
+    description: Изменения зарплаты между соседними версиями вакансии
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [vacancy_id, version_number]
+    columns:
+      - name: vacancy_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_vacancies')
+                field: vacancy_id
+      - name: change_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [salary_added, salary_removed, became_advertised, increase, decrease, range_changed]
+
+  # analytics
+  - name: mart_vacancies_daily
+    description: Публикации вакансий по дням × страна × семейство роли (только канонические)
+    data_tests:
+      - has_rows
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [published_date, country_code, role_family]
+    columns:
+      - name: vacancies_published
+        description: Канонические вакансии (без кросс-постов)
+        data_tests: [not_null, non_negative]
+      - name: duplicates_removed
+        description: Сколько кросс-постов той же вакансии убрано дедупликацией
+        data_tests: [not_null, non_negative]
+      - name: salary_disclosure_pct
+        description: Доля вакансий с зарплатой из объявления, %
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "salary_disclosure_pct between 0 and 100"
+
+  - name: mart_salary_by_role
+    description: Квартили годовых зарплат по актуальным вакансиям (страна × роль × уровень)
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [country_code, role_family, seniority]
+      - expression_is_true:
+          arguments:
+            expression: "salary_p25 <= salary_median and salary_median <= salary_p75"
+          config:
+            where: "salary_median is not null"
+
+  - name: mart_pipeline_health
+    description: >
+      Мониторинг по дням: запуски, ошибки, квота API, полнота окна и санитайз-зона
+      (отбраковано в карантин, схлопнуто ложных версий, прошло проверки)
+    columns:
+      - name: run_date
+        data_tests: [unique, not_null]
