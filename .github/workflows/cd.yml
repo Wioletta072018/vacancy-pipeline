@@ -111,7 +111,9 @@ jobs:
           prefix="${REGISTRY}/${GITHUB_REPOSITORY,,}"
           scp "${ssh_opts[@]}" release.tgz scripts/deploy.sh "$target:/tmp/"
           # токен через stdin: не попадает в аргументы процесса
+          # shellcheck disable=SC2029
           printf '%s' "$GHCR_TOKEN" | ssh "${ssh_opts[@]}" "$target" \
             "docker login ${REGISTRY} -u '${GHCR_USER}' --password-stdin"
+          # shellcheck disable=SC2029
           ssh "${ssh_opts[@]}" "$target" \
             "IMAGE_PREFIX='${prefix}' bash /tmp/deploy.sh '${RELEASE}' /tmp/release.tgz"

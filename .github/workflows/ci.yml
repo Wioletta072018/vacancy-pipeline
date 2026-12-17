@@ -98,7 +98,9 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Роли и схемы DWH (тот же SQL, что в docker-compose)
-        run: psql -h localhost -U dwh_admin -d dwh -v ON_ERROR_STOP=1 $ROLES_ARGS -f infra/dwh/sql/roles_and_schemas.sql
+        run: |
+          # shellcheck disable=SC2086
+          psql -h localhost -U dwh_admin -d dwh -v ON_ERROR_STOP=1 $ROLES_ARGS -f infra/dwh/sql/roles_and_schemas.sql
       - run: pip install -e "ingestion[dev]"
       - name: Pytest (планировщик, заявки, идемпотентность на Postgres)
         working-directory: ingestion
@@ -180,7 +182,9 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Роли и схемы DWH
-        run: psql -h localhost -U dwh_admin -d dwh -v ON_ERROR_STOP=1 $ROLES_ARGS -f infra/dwh/sql/roles_and_schemas.sql
+        run: |
+          # shellcheck disable=SC2086
+          psql -h localhost -U dwh_admin -d dwh -v ON_ERROR_STOP=1 $ROLES_ARGS -f infra/dwh/sql/roles_and_schemas.sql
       - run: pip install -e ingestion -r airflow/requirements-dbt.txt -r admin/requirements.txt
       - name: Схема control (миграции админки) + задания и модели скоринга из YAML
         working-directory: admin
@@ -193,7 +197,7 @@ jobs:
           MOCK_FAIL_RATE: "0.1"
         run: |
           nohup python mock_api/server.py > /tmp/mock.log 2>&1 &
-          for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
+          for _ in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
       - name: Тик планировщика — задания из админки, которым пора (как задача plan + scrape в DAG)
         run: |
           vacancy-ingest plan
@@ -277,7 +281,7 @@ jobs:
             -c "create table report_dashboard (id int primary key)" -c "insert into report_dashboard values (1)"
           pip install "moto[server]"
           nohup moto_server -H 127.0.0.1 -p 5055 > /tmp/moto.log 2>&1 &
-          for i in $(seq 1 30); do curl -sf localhost:5055 > /dev/null && break; sleep 1; done
+          for _ in $(seq 1 30); do curl -sf localhost:5055 > /dev/null && break; sleep 1; done
           python3 -c "import boto3; boto3.client('s3', endpoint_url='http://127.0.0.1:5055', region_name='us-east-1', aws_access_key_id='ci', aws_secret_access_key='ci').create_bucket(Bucket='ci-backups')"
           docker build -t vacancies-backup:ci infra/backup
           docker run --rm --network host -v "$PWD:/w:ro" -w /w --entrypoint bash \
