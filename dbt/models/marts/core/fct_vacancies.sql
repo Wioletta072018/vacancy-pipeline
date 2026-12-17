@@ -1,3 +1,5 @@
+-- depends_on: {{ ref('san_adzuna__job_versions') }}
+
 {{
     config(
         materialized='incremental',
