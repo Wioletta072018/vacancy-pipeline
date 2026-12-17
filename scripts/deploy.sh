@@ -42,7 +42,7 @@ if [[ "$previous_tag" == "$TAG" ]]; then
 fi
 
 # 1. Копия DWH, если стек уже работает
-if [[ -n "$previous_dir" ]] && compose "$previous_dir" "$previous_tag" ps --status running backup | grep -q backup; then
+if [[ -n "$previous_dir" ]] && grep -q backup < <(compose "$previous_dir" "$previous_tag" ps --status running backup); then
   log "резервная копия перед деплоем"
   compose "$previous_dir" "$previous_tag" exec -T -e BACKUP_ONCE=1 backup bash /scripts/backup.sh
 fi

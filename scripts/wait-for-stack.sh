@@ -17,7 +17,7 @@ inits=(airflow-init airflow-bootstrap admin-init)
 if [[ "${WAIT_METABASE:-1}" != "0" ]]; then inits+=(metabase-init); fi
 
 check() {  # $1 — URL, $2 — что должно быть в ответе
-  curl -fsS --max-time 5 "$1" 2>/dev/null | grep -q "$2"
+  grep -q "$2" < <(curl -fsS --max-time 5 "$1" 2>/dev/null)
 }
 
 init_state() {  # «exited 0», «running 0», пусто — контейнер ещё не создан
