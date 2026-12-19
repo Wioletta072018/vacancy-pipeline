@@ -234,7 +234,7 @@ services:
   # Видит только том с копиями и интернет, но не базы.
   backup-offsite:
     <<: *backup-common
-    networks: [edge]
+    networks: [offsite]
     entrypoint: ["/bin/bash", "/scripts/offsite.sh"]
     environment:
       BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
@@ -620,6 +620,7 @@ networks:
   logs:
     internal: true
   edge: {}
+  offsite: {}
 
 volumes:
   metadata-db-data:
