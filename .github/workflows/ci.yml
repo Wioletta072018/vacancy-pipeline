@@ -360,7 +360,7 @@ jobs:
           fi
           docker compose exec -T backup pg_isready -h dwh -U dwh_admin
           if docker compose exec -T backup-offsite bash -c 'timeout 5 bash -c "</dev/tcp/dwh/5432"'; then
-            echo "::error::контейнер backup-offsite (только сеть edge) достучался до DWH"
+            echo "::error::контейнер backup-offsite (отдельная сеть offsite) достучался до DWH"
             exit 1
           fi
       - name: Watchdog — все проверки зелёные изнутри сети (порог диска снят для раннера)
